@@ -28950,6 +28950,26 @@ class WebAdapter(ChatAdapter):
             reserved.update(self._undelivered_resolved)
             reserved.update(self._send_claims)
             reserved.discard("")
+            # Attachment descriptors are claims too: an
+            # imported entry naming a descriptor id whose
+            # bytes are live in the media registry (another
+            # retained entry's photo, an upload still in
+            # flight, a sibling instance's store) would
+            # attach server-held bytes to imported history
+            # under a claimed caption, and deleting the
+            # original entry would keep the photo fetchable
+            # through the imported copy. Strip descriptors
+            # already referenced by a retained entry or
+            # live in the registry; an unknown legacy
+            # descriptor (bytes long gone) still imports
+            # and renders unavailable honestly.
+            if self.media_dir:
+                self._load_media_store_locked()
+            claimed_media = set(self._media)
+            for entry in self._transcript:
+                if entry.get("deleted") is not True:
+                    claimed_media.update(
+                        self._entry_media_ids(entry))
             imported_entries: list[dict[str, Any]] = []
             for raw_entry in raw_entries:
                 entry = _clean_transcript_entry(raw_entry)
@@ -28979,6 +28999,20 @@ class WebAdapter(ChatAdapter):
                     # entry's id.
                     skipped += 1
                     continue
+                attachments = entry.get("attachments")
+                if isinstance(attachments, list) and \
+                        attachments:
+                    kept = [
+                        d for d in attachments
+                        if str(d.get("id") or "")
+                        not in claimed_media]
+                    if len(kept) != len(attachments):
+                        if kept:
+                            entry["attachments"] = kept
+                            entry["media"] = kept[0]
+                        else:
+                            entry.pop("attachments", None)
+                            entry.pop("media", None)
                 if "quote" in entry:
                     # Imported quotes are client claims until the
                     # target resolves in the synced transcript
