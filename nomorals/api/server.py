@@ -76,7 +76,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Iterable
-from urllib.parse import parse_qs, parse_qsl, quote, urlparse
+from urllib.parse import (
+    parse_qs, parse_qsl, quote, unquote, urlparse)
 
 from ..llm.brain import brain_for
 from ..core.errors import (
@@ -346,6 +347,42 @@ def _validate_console_origin(origin: str) -> tuple[str, bool]:
             or parsed.query or parsed.fragment):
         return "", True
     return text, False
+
+
+def _disposition_name(raw: Any, fallback: str) -> str:
+    """A download name that saves as shown.
+
+    Every server download surface rides the same
+    logic as the chat download helpers: no path, no
+    controls or bidi/format characters, Windows
+    illegal characters dashed, device-name stems
+    suffixed, capped with the extension surviving
+    inside the filesystem byte limit. A name with
+    nothing saveable left answers the fallback.
+    """
+    from ..social.chat.web import (
+        _cap_media_name, _download_safe_name)
+    text = str(raw or "").replace("\\", "/")
+    text = text.rsplit("/", 1)[-1]
+    text = "".join(
+        c for c in text if c.isprintable()).strip(" .")
+    name = _cap_media_name(_download_safe_name(text))
+    return name or fallback
+
+
+def _content_disposition(kind: str, name: str) -> str:
+    """ASCII fallback plus RFC 5987 ``filename*``.
+
+    The fallback keeps the extension for old clients;
+    ``filename*`` carries the real (already
+    download-safe) name, so a Korean/emoji photo
+    name never downloads as ``___.png``.
+    """
+    fallback = "".join(
+        c if 32 <= ord(c) < 127 and c not in '"\\'
+        else "_" for c in name).strip(" .") or "download"
+    return (f'{kind}; filename="{fallback}"; '
+            f"filename*=UTF-8''{quote(name, safe='')}")
 
 
 def _redact_secret(value: Any, secret: str) -> Any:
@@ -1031,19 +1068,34 @@ class APIServer:
             mime = "application/octet-stream"
         # Rebuild the disposition from a sanitized filename: upstream
         # header text is never relayed verbatim into a response.
+        # RFC 5987 filename* carries the real name (the adapter's
+        # filename="..." is only its ASCII fallback -- reading that
+        # alone renamed every Korean/emoji photo to ___.png).
         disposition = str(
             upstream_headers.get("Content-Disposition", ""))
-        name_match = re.search(r'filename="([^"]{1,200})"', disposition)
-        name = "".join(
-            c for c in (name_match.group(1) if name_match else "media")
-            if c.isprintable() and c not in '"\\/').strip(" .")[:120]
+        star_match = re.search(
+            r"filename\*\s*=\s*[^';]*''([^;]+)",
+            disposition, re.I)
+        name_match = re.search(
+            r'filename\s*=\s*"([^"]{1,400})"'
+            r"|filename\s*=\s*([^;\s]{1,400})",
+            disposition, re.I)
+        raw_name = ""
+        if star_match:
+            raw_name = unquote(
+                star_match.group(1).strip().strip('"'),
+                errors="replace")
+        elif name_match:
+            raw_name = (name_match.group(1)
+                        or name_match.group(2) or "")
+        name = _disposition_name(raw_name, "media")
         inline = disposition.lower().startswith("inline") and (
             mime.startswith(("image/", "audio/", "video/"))
             or mime == "application/pdf")
         extra = {
-            "Content-Disposition":
-                f'{"inline" if inline else "attachment"}; '
-                f'filename="{name or "media"}"',
+            "Content-Disposition": _content_disposition(
+                "inline" if inline else "attachment",
+                name),
             "Accept-Ranges": "bytes",
             "Content-Security-Policy": "default-src 'none'; sandbox",
         }
@@ -3909,10 +3961,14 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                     self._send_error(404, "no such share")
                     return
                 raw = payload["bytes"]
-                filename = str(payload.get("filename") or "download")
-                safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", filename)
-                disposition = (f'attachment; filename="{safe}"; '
-                               f"filename*=UTF-8''{quote(filename)}")
+                # The stored filename is a display name, never a
+                # saved name verbatim: device/illegal/bidi names
+                # and over-long names ride the same download-safe
+                # logic as every other download surface.
+                filename = _disposition_name(
+                    payload.get("filename"), "download")
+                disposition = _content_disposition(
+                    "attachment", filename)
                 self.send_response(200)
                 self.send_header(
                     "Content-Type",
