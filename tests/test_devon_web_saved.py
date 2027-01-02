@@ -328,27 +328,29 @@ let saved = cleanSaved([
   {id:"t-7",role:"you",text:"line one\\nline two",seq:7,
    edited:true,path:"/secret",token:"nope"},
 ]);
+// Newest saved first (consol66: saved_ts,
+// then seq descending, like the server).
 assert.deepStrictEqual(saved.map(p => p.id),
-  ["t-2","t-1","t-3","t-4","t-6","t-7"]);
+  ["t-2","t-1","t-7","t-6","t-4","t-3"]);
 assert.strictEqual(savedLabel(saved[1]), "Saved · you: hello");
-assert.strictEqual(savedLabel(saved[2]),
-  "Saved message was deleted.");
-assert.strictEqual(savedLabel(saved[3]),
-  "Saved message is no longer in the synced transcript.");
-assert.strictEqual(savedLabel(saved[4]),
-  "Saved · you: [a.png]");
 assert.strictEqual(savedLabel(saved[5]),
+  "Saved message was deleted.");
+assert.strictEqual(savedLabel(saved[4]),
+  "Saved message is no longer in the synced transcript.");
+assert.strictEqual(savedLabel(saved[3]),
+  "Saved · you: [a.png]");
+assert.strictEqual(savedLabel(saved[2]),
   "Saved · you: line one line two (edited)");
-assert.strictEqual("path" in saved[5], false);
-assert.strictEqual("token" in saved[5], false);
+assert.strictEqual("path" in saved[2], false);
+assert.strictEqual("token" in saved[2], false);
 assert.strictEqual(isSaved(saved, "t-3"), true);
 assert.strictEqual(isSaved(saved, "t-9"), false);
 assert.deepStrictEqual(
   visibleSaved(saved, 2).map(p => p.id),
-  ["t-3","t-4","t-6","t-7"]);
+  ["t-7","t-6","t-4","t-3"]);
 assert.deepStrictEqual(
   visibleSaved(saved, 0).map(p => p.id),
-  ["t-2","t-1","t-3","t-4","t-6","t-7"]);
+  ["t-2","t-1","t-7","t-6","t-4","t-3"]);
 assert.strictEqual(savedToggleLabel(3, false),
   "Saved (3) — show");
 assert.strictEqual(savedToggleLabel(0, true),

@@ -9148,6 +9148,17 @@ function cleanSaved(raw) {
       out.push(saved);
     }
   });
+  /* Newest saved first, like the server
+   * snapshot, before the cap: input order
+   * must never evict the newest save. */
+  out = out.map(function (item, idx) {
+    return {item: item, idx: idx};
+  }).sort(function (a, b) {
+    return ((b.item.saved_ts || 0) -
+        (a.item.saved_ts || 0)) ||
+      ((b.item.seq || 0) - (a.item.seq || 0)) ||
+      (b.idx - a.idx);
+  }).map(function (row) { return row.item; });
   return out.slice(0, 200);
 }
 function savedLabel(item, presenceRaw) {
@@ -10596,6 +10607,11 @@ function cleanReactions(raw) {
     var r = cleanReaction(item);
     if (r && !seen[r.id]) { seen[r.id] = true; out.push(r); }
   });
+  /* Oldest entry first, like the server,
+   * before the cap. */
+  out.sort(function (a, b) {
+    return (a.seq || 0) - (b.seq || 0);
+  });
   return out.slice(0, 500);
 }
 function reactionFor(reactions, id) {
@@ -11279,13 +11295,21 @@ function cleanSyncedOutbox(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanSyncedOutboxItem(entry);
-    if (item && !seen[item.client_id] &&
-        out.length < OUTBOX_SYNC_MAX_ITEMS) {
+    if (item && !seen[item.client_id]) {
       seen[item.client_id] = true;
       out.push(item);
     }
   });
-  return out;
+  /* Earliest queued first, like the server
+   * register sort, before the cap: late rows
+   * must never evict the head of the queue. */
+  out.sort(function (a, b) {
+    return ((a.queued_ts || 0) -
+      (b.queued_ts || 0)) ||
+      (a.client_id < b.client_id ? -1 :
+        a.client_id > b.client_id ? 1 : 0);
+  });
+  return out.slice(0, OUTBOX_SYNC_MAX_ITEMS);
 }
 function cleanOutboxCancelled(raw) {
   if (!Array.isArray(raw)) return [];
@@ -11612,12 +11636,18 @@ function cleanSyncedUndelivered(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanSyncedUndeliveredItem(entry);
-    if (item && !seen[item.client_id] &&
-        out.length < UNDELIVERED_SYNC_MAX_ITEMS) {
+    if (item && !seen[item.client_id]) {
       seen[item.client_id] = true; out.push(item);
     }
   });
-  return out;
+  /* Earliest failed first, like the server
+   * register sort, before the cap. */
+  out.sort(function (a, b) {
+    return ((a.ts || 0) - (b.ts || 0)) ||
+      (a.client_id < b.client_id ? -1 :
+        a.client_id > b.client_id ? 1 : 0);
+  });
+  return out.slice(0, UNDELIVERED_SYNC_MAX_ITEMS);
 }
 function cleanUndeliveredResolved(raw) {
   if (!Array.isArray(raw)) return [];
@@ -24532,6 +24562,11 @@ def _clean_synced_outbox(
             if item and item["client_id"] not in seen:
                 seen.add(item["client_id"])
                 out.append(item)
+    # Earliest queued first, like the register
+    # sort, so the load cap never evicts the
+    # head of the queue behind late rows.
+    out.sort(key=lambda i: (
+        i.get("queued_ts") or 0, i["client_id"]))
     return out
 
 
@@ -24623,6 +24658,10 @@ def _clean_synced_undelivered(
             if item and item["client_id"] not in seen:
                 seen.add(item["client_id"])
                 out.append(item)
+    # Earliest failed first, like the register
+    # sort, before the load cap.
+    out.sort(key=lambda i: (
+        i.get("ts") or 0, i["client_id"]))
     return out
 
 
@@ -27542,14 +27581,49 @@ class WebAdapter(ChatAdapter):
                     _OUTBOX_CANCELLED_MAX
                     or len(self._undelivered_resolved) >
                     _OUTBOX_CANCELLED_MAX)
-                self._pins = self._pins[:_MAX_PINS or 20]
-                self._saved = self._saved[
-                    -(_MAX_SAVED or 200):]
-                self._favourites = self._favourites[
+                # Sort by each list's own order
+                # before capping: a shuffled store
+                # must never evict the oldest pin,
+                # newest save, most recent place or
+                # oldest reaction behind late rows.
+                self._pins = [r for _, r in sorted(
+                    enumerate(self._pins),
+                    key=lambda p: (
+                        float(p[1].get(
+                            "pinned_ts") or 0),
+                        p[0]))][:_MAX_PINS or 20]
+                self._saved = [r for _, r in sorted(
+                    enumerate(self._saved),
+                    key=lambda p: (
+                        float(p[1].get(
+                            "saved_ts") or 0),
+                        int(p[1].get("seq") or 0),
+                        p[0]),
+                    reverse=True)][
+                    :_MAX_SAVED or 200]
+                self._favourites = [
+                    r for _, r in sorted(
+                        enumerate(self._favourites),
+                        key=lambda p: (
+                            float(p[1].get(
+                                "pinned_ts") or 0),
+                            p[0]),
+                        reverse=True)][
                     :_MAX_FAVOURITES or 12]
-                self._recents = self._recents[
+                self._recents = [r for _, r in sorted(
+                    enumerate(self._recents),
+                    key=lambda p: (
+                        float(p[1].get(
+                            "visited_ts") or 0),
+                        p[0]),
+                    reverse=True)][
                     :_MAX_RECENTS or 8]
-                self._reactions = self._reactions[
+                self._reactions = [
+                    r for _, r in sorted(
+                        enumerate(self._reactions),
+                        key=lambda p: (
+                            int(p[1].get("seq") or 0),
+                            p[0]))][
                     :_MAX_REACTIONS or 500]
                 self._delivered = self._delivered[
                     -(_MAX_DEDUPE_IDS or 500):]
@@ -28297,7 +28371,13 @@ class WebAdapter(ChatAdapter):
                     "emoji": emoji,
                     "picked_ts": _clean_past_ts(
                         raw_item.get("picked_ts"))})
-        self._emoji_recents = emoji_recents[
+        self._emoji_recents = [
+            r for _, r in sorted(
+                enumerate(emoji_recents),
+                key=lambda p: (
+                    float(p[1].get("picked_ts") or 0),
+                    p[0]),
+                reverse=True)][
             :_MAX_EMOJI_RECENTS or 16]
         self._preferences = _clean_preferences(
             parsed.get("preferences"))

@@ -163,8 +163,10 @@ console.log(JSON.stringify(out));
         self.assertEqual(
             [(i["kind"], i["entryId"])
              for i in all_["items"]],
-            [("saved", "e1"), ("saved", "e-out"),
-             ("saved", "e-gone"), ("pinned", "e1"),
+            # Saved newest first, reactions
+            # oldest first (consol66).
+            [("saved", "e-gone"), ("saved", "e-out"),
+             ("saved", "e1"), ("pinned", "e1"),
              ("pinned", "e2"), ("pinned", "e-aged"),
              ("reaction", "e2"), ("reaction", "e1")])
         blob = json.dumps(r)

@@ -120,16 +120,16 @@ console.log(JSON.stringify(out));
         # Search composes over text/name/kind/sender.
         self.assertEqual(
             [i["id"] for i in r["cat"]["items"]],
-            ["s-1", "s-2"])
+            ["s-2", "s-1"])  # newest first, consol66
         self.assertEqual(
             [i["id"] for i in r["mine"]["items"]],
-            ["s-1", "s-4"])
+            ["s-4", "s-1"])
         self.assertEqual(
             [i["id"] for i in r["devonMedia"]["items"]],
-            ["s-2", "s-3"])
+            ["s-3", "s-2"])
         self.assertEqual(
             [i["id"] for i in r["noMedia"]["items"]],
-            ["s-1", "s-4", "s-smuggle"])
+            ["s-smuggle", "s-4", "s-1"])
         self.assertTrue(all(
             not i["retained"]
             for i in r["outside"]["items"]))

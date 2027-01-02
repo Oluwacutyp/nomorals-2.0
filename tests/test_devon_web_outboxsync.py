@@ -456,8 +456,10 @@ process.stdout.write(JSON.stringify(out));
         self.assertNotIn("data_b64", json.dumps(web))
         self.assertIsNone(web["cleanJunk"])
         self.assertIsNone(web["cleanLong"])
+        # Earliest queued first (consol66,
+        # like the server register sort).
         self.assertEqual(web["listDedupe"],
-                         ["c-1", "c-9"])
+                         ["c-9", "c-1"])
         self.assertEqual(web["cancelled"], ["c-1"])
         # Cancel is sticky over register; ack wins.
         self.assertEqual(web["opsSticky"],

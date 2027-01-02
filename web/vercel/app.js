@@ -9195,6 +9195,17 @@ function cleanSaved(raw) {
       out.push(saved);
     }
   });
+  /* Newest saved first, like the server
+   * snapshot, before the cap: input order
+   * must never evict the newest save. */
+  out = out.map(function (item, idx) {
+    return {item: item, idx: idx};
+  }).sort(function (a, b) {
+    return ((b.item.saved_ts || 0) -
+        (a.item.saved_ts || 0)) ||
+      ((b.item.seq || 0) - (a.item.seq || 0)) ||
+      (b.idx - a.idx);
+  }).map(function (row) { return row.item; });
   return out.slice(0, 200);
 }
 function savedLabel(item, presenceRaw) {
@@ -10643,6 +10654,11 @@ function cleanReactions(raw) {
     var r = cleanReaction(item);
     if (r && !seen[r.id]) { seen[r.id] = true; out.push(r); }
   });
+  /* Oldest entry first, like the server,
+   * before the cap. */
+  out.sort(function (a, b) {
+    return (a.seq || 0) - (b.seq || 0);
+  });
   return out.slice(0, 500);
 }
 function reactionFor(reactions, id) {
@@ -11326,13 +11342,21 @@ function cleanSyncedOutbox(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanSyncedOutboxItem(entry);
-    if (item && !seen[item.client_id] &&
-        out.length < OUTBOX_SYNC_MAX_ITEMS) {
+    if (item && !seen[item.client_id]) {
       seen[item.client_id] = true;
       out.push(item);
     }
   });
-  return out;
+  /* Earliest queued first, like the server
+   * register sort, before the cap: late rows
+   * must never evict the head of the queue. */
+  out.sort(function (a, b) {
+    return ((a.queued_ts || 0) -
+      (b.queued_ts || 0)) ||
+      (a.client_id < b.client_id ? -1 :
+        a.client_id > b.client_id ? 1 : 0);
+  });
+  return out.slice(0, OUTBOX_SYNC_MAX_ITEMS);
 }
 function cleanOutboxCancelled(raw) {
   if (!Array.isArray(raw)) return [];
@@ -11659,12 +11683,18 @@ function cleanSyncedUndelivered(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanSyncedUndeliveredItem(entry);
-    if (item && !seen[item.client_id] &&
-        out.length < UNDELIVERED_SYNC_MAX_ITEMS) {
+    if (item && !seen[item.client_id]) {
       seen[item.client_id] = true; out.push(item);
     }
   });
-  return out;
+  /* Earliest failed first, like the server
+   * register sort, before the cap. */
+  out.sort(function (a, b) {
+    return ((a.ts || 0) - (b.ts || 0)) ||
+      (a.client_id < b.client_id ? -1 :
+        a.client_id > b.client_id ? 1 : 0);
+  });
+  return out.slice(0, UNDELIVERED_SYNC_MAX_ITEMS);
 }
 function cleanUndeliveredResolved(raw) {
   if (!Array.isArray(raw)) return [];

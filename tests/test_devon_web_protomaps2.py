@@ -140,7 +140,8 @@ console.log(JSON.stringify(out));
             ["__proto__", "o-1"]])
         self.assertEqual(json.loads(a[1]), [2, 1, 2, 2])
         self.assertEqual(json.loads(a[2]), [
-            [["__proto__", False], ["m-9", False]],
+            # Saved newest first (consol66).
+            [["m-9", False], ["__proto__", False]],
             2, 0, 2, False, False])
         self.assertEqual(json.loads(a[3]), [1, 0, 0, 1])
         self.assertEqual(json.loads(a[4]), [

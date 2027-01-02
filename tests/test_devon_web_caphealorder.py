@@ -174,9 +174,12 @@ class CapHealOrderTests(unittest.TestCase):
         self.assertEqual(
             [r["id"] for r in capped._pins],
             [f"aged-{i}" for i in range(20)])
+        # Newest saved first (consol66 sort
+        # before cap); same 200 survivors.
         self.assertEqual(
             [r["id"] for r in capped._saved],
-            [f"aged-{i}" for i in range(5, 205)])
+            [f"aged-{i}"
+             for i in range(204, 4, -1)])
 
 
 if __name__ == "__main__":

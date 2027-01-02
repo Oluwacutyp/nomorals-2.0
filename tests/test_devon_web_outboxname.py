@@ -157,15 +157,23 @@ process.stdout.write(JSON.stringify(out));
         self.assertNotIn("secretplace",
                          json.dumps(web))
         self.assertNotIn("Forged", json.dumps(web))
-        self.assertIn("queued on My Phone",
-                      web["labels"][0])
-        for label in web["labels"][1:]:
-            self.assertIn("queued on another device",
-                          label)
+        # Equal queued_ts ties break by
+        # client_id (consol66, server order),
+        # so the phone row is not first.
+        phone = [label for label in web["labels"]
+                 if "ship it" in label]
+        self.assertEqual(len(phone), 1)
+        self.assertIn("queued on My Phone", phone[0])
+        for label in web["labels"]:
+            if label is not phone[0]:
+                self.assertIn(
+                    "queued on another device", label)
         self.assertEqual(web["searched"], ["c-phone"])
-        self.assertIn("failed on My Phone",
-                      web["ulabels"][0])
+        # Equal ts ties break by client_id
+        # (consol66): u-legacy lists first.
         self.assertIn("failed on another device",
+                      web["ulabels"][0])
+        self.assertIn("failed on My Phone",
                       web["ulabels"][1])
         self.assertEqual(web["usearched"],
                          ["u-phone"])

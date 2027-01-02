@@ -113,8 +113,12 @@ blocks.forEach(function (block) {
         text: "m" + i, seq: i + 1}));
     assert.strictEqual(p.saved(manySaved).length,
       200);
+    // Newest saved first (consol66): the
+    // 200 survivors are t-205..t-6.
     assert.strictEqual(
-      p.saved(manySaved)[199].id, "t-200");
+      p.saved(manySaved)[0].id, "t-205");
+    assert.strictEqual(
+      p.saved(manySaved)[199].id, "t-6");
     const manyRem = Array.from({length: 55},
       (_, i) => ({reminder_id: "r-" + (i + 1),
         id: "t-1", role: "you", text: "m" + i,
