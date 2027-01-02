@@ -10269,17 +10269,47 @@ function buildThread(entries, focusId, presenceRaw) {
       typeof focusId !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(focusId)) return null;
   var byId = Object.create(null), order = [];
-  /* Clean before cap: junk, duplicate or
-   * undelivered/queued rows must never evict the
-   * honest thread entry. */
-  entries.forEach(function (entry) {
-    if (order.length >= 500) return;
+  /* Clean before cap, newest first: junk,
+   * duplicate or undelivered/queued rows must
+   * never evict the honest thread entry, and
+   * ancient rows must never evict the newest
+   * thread past 500 entries. The focus entry
+   * always survives its own cap. */
+  var cleaned = [], seenIds = Object.create(null);
+  entries.forEach(function (entry, idx) {
     var id = threadEntryId(entry);
-    if (id && !byId[id] && entry.undelivered !== true &&
+    if (id && !seenIds[id] &&
+        entry.undelivered !== true &&
         entry.queued !== true) {
-      byId[id] = entry;
-      order.push(id);
+      seenIds[id] = true;
+      var seq = (typeof entry.seq === "number" && entry.seq > 0 && isFinite(entry.seq) && entry.seq <= 9007199254740991)
+        ? Math.floor(entry.seq) : 0;
+      cleaned.push({ id: id, entry: entry,
+        seq: seq, idx: idx });
     }
+  });
+  cleaned.sort(function (a, b) {
+    return (a.seq - b.seq) || (a.idx - b.idx);
+  });
+  var kept = cleaned.slice(-500);
+  var focusKept = kept.some(function (row) {
+    return row.id === focusId;
+  });
+  if (!focusKept) {
+    var focusRow = null;
+    cleaned.forEach(function (row) {
+      if (row.id === focusId) focusRow = row;
+    });
+    if (focusRow) {
+      kept = kept.slice(1).concat([focusRow]);
+      kept.sort(function (a, b) {
+        return (a.seq - b.seq) || (a.idx - b.idx);
+      });
+    }
+  }
+  kept.forEach(function (row) {
+    byId[row.id] = row.entry;
+    order.push(row.id);
   });
   if (!byId[focusId]) return null;
   var ancestors = [], seen = Object.create(null), missing = null;
@@ -10460,24 +10490,34 @@ function buildThreadsPanel(entries, floor, query, tz,
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
   var byId = Object.create(null), order = [];
-  /* Clean before cap: junk, duplicate or
-   * filtered rows must never evict the honest
-   * thread from the panel. */
+  /* Clean before cap, newest first: junk,
+   * duplicate or filtered rows must never evict
+   * the honest thread from the panel, and
+   * ancient rows must never evict the newest
+   * thread past 500 entries. */
+  var cleaned = [], seenIds = Object.create(null);
   (Array.isArray(entries) ? entries : [])
     .forEach(function (e, idx) {
-      if (order.length >= 500) return;
       if (!e || typeof e !== "object") return;
       var role = e.role === "user" ? "you" : e.role;
       if (role !== "you" && role !== "devon") return;
       var id = threadEntryId(e);
-      if (!id || byId[id]) return;
+      if (!id || seenIds[id]) return;
       var seq = (typeof e.seq === "number" && e.seq > 0 && isFinite(e.seq) && e.seq <= 9007199254740991)
         ? Math.floor(e.seq) : 0;
       if (seq && fl && seq <= fl) return;
       if (e.undelivered === true || e.queued === true) return;
-      byId[id] = { entry: e, role: role, seq: seq, idx: idx };
-      order.push(id);
+      seenIds[id] = true;
+      cleaned.push({ id: id, entry: e, role: role,
+        seq: seq, idx: idx });
     });
+  cleaned.sort(function (a, b) {
+    return (a.seq - b.seq) || (a.idx - b.idx);
+  });
+  cleaned.slice(-500).forEach(function (row) {
+    byId[row.id] = row;
+    order.push(row.id);
+  });
   var parent = Object.create(null),
       missing = Object.create(null),
       children = Object.create(null);

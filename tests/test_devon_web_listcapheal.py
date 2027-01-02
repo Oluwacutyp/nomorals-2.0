@@ -193,9 +193,11 @@ blocks.forEach(function (block) {
     const manyThread = Array.from({length: 502},
       (_, i) => ({id: "t" + i, role: "you",
         seq: i + 1, text: "m" + i}));
-    assert.strictEqual(
-      p.buildThread(manyThread, "t501"), null);
+    /* Newest 500 survive (consol68): the latest
+     * entry opens, and the focus always does. */
+    assert.ok(p.buildThread(manyThread, "t501"));
     assert.ok(p.buildThread(manyThread, "t499"));
+    assert.ok(p.buildThread(manyThread, "t0"));
     const manyPairs = [];
     for (let i = 0; i < 251; i++) {
       manyPairs.push({id: "root" + i, role: "you",
