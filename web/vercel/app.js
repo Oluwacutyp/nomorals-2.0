@@ -2244,6 +2244,28 @@ function readAloudSpeechText(raw) {
   var text = String(raw || "").slice(0, 20000).replace(/[\uD800-\uDBFF]$/, "");
   text = text.replace(/```[\s\S]*?(```|$)/g,
     " Code block skipped. ");
+  var speechCode = [];
+  text = text.replace(/``([\s\S]*?)``|`([^`]+)`/g,
+    function (whole, dbl, sgl) {
+      speechCode.push(dbl !== undefined ? dbl : sgl);
+      return "\uE002" + (speechCode.length - 1) +
+        "\uE003";
+    });
+  /* A spoiler is never spoken: say one is hidden
+   * and leave the words for the reader to reveal. */
+  text = text.replace(
+    /\|\|(?=[^\s|])((?:(?!\|\|)[\s\S]){1,1000}?)\|\|(?!\|)/g,
+    function (whole, inner) {
+      return inner.indexOf("\n\n") === -1 &&
+        !/[\s|]$/.test(inner)
+        ? " Spoiler hidden. " : whole;
+    });
+  text = text.replace(/\uE002([0-9]+)\uE003/g,
+    function (whole, idx) {
+      var code = speechCode[Number(idx)];
+      return code === undefined ? whole
+        : "`" + code + "`";
+    });
   text = text.replace(/<img\b([^<>]*)>/gi,
     function (whole, rawAttrs) {
       var alt = /alt\s*=\s*(?:"([^"]*)"|'([^']*)')/i
@@ -15898,6 +15920,15 @@ function extractEntryLinks(text) {
   s = richMaskCodeSpans(s, codeSpans)
     .replace(/\u0000[0-9]+\u0000/g, " ");
   s = resolveRichRefs(s);
+  /* Nothing inside a spoiler lists: the panel must
+   * not reveal a destination or label the reader
+   * has not chosen to uncover. */
+  s = s.replace(
+    /\|\|(?=[^\s|])((?:(?!\|\|)[\s\S]){1,1000}?)\|\|(?!\|)/g,
+    function (whole, inner) {
+      return inner.indexOf("\n\n") === -1 &&
+        !/[\s|]$/.test(inner) ? " " : whole;
+    });
   var out = [], seen = Object.create(null);
   function add(href, label) {
     var safe = safeRichHref(decodeRichEntities(href));
@@ -17026,7 +17057,7 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (rest[0] === "\\" && rest.length > 1 &&
-        "*_`[]~!$\\".indexOf(rest[1]) !== -1) {
+        "*_`[]~!$|\\".indexOf(rest[1]) !== -1) {
       buf += rest[1]; i += 2; continue;
     }
     if (rest[0] === "`") {
@@ -17046,6 +17077,25 @@ function richInlineTokens(text, allowLinks) {
     if ((m = rest.match(/^\uE000([0-9]{1,3})\uE001/))) {
       flush();
       out.push({ type: "footnote", num: Number(m[1]) });
+      i += m[0].length; continue;
+    }
+    if ((m = rest.match(
+          /^\|\|(?=[^\s|])((?:(?!\|\|)[\s\S]){1,1000}?)\|\|(?!\|)/)) &&
+        m[1].indexOf("\n\n") === -1 &&
+        !/[\s|]$/.test(m[1])) {
+      /* Spoiler: the words stay hidden until the
+       * reader taps to reveal. Spaced logical-or
+       * (a || b) and empty/unclosed forms stay
+       * literal. Inside a link label there is no
+       * button to nest, so the words stand plain. */
+      flush();
+      if (allowLinks) {
+        out.push({ type: "spoiler",
+          children: richInlineTokens(m[1], true) });
+      } else {
+        richInlineTokens(m[1], false).forEach(
+          function (tok) { out.push(tok); });
+      }
       i += m[0].length; continue;
     }
     if (allowLinks &&
@@ -18014,6 +18064,23 @@ function appendRichInline(parent, tokens, prefix, codeClass,
       appendRichInline(a, t.children, prefix, codeClass,
         fnCtx);
       parent.appendChild(a);
+    } else if (t.type === "spoiler") {
+      var reveal = document.createElement("button");
+      reveal.type = "button";
+      reveal.className = prefix + "spoiler";
+      reveal.textContent = "Spoiler";
+      reveal.setAttribute("aria-label",
+        "Spoiler hidden - tap to reveal");
+      reveal.addEventListener("click", function () {
+        var open = document.createElement("span");
+        open.className = prefix + "spoiler-open";
+        appendRichInline(open, t.children, prefix,
+          codeClass, fnCtx);
+        if (reveal.parentNode) {
+          reveal.parentNode.replaceChild(open, reveal);
+        }
+      });
+      parent.appendChild(reveal);
     } else if (t.type === "break") {
       parent.appendChild(
         document.createElement("br"));
