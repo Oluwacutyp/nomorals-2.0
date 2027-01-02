@@ -502,6 +502,7 @@ padding:8px;margin-top:6px}
 #search{flex:1;min-width:220px;padding:10px;border-radius:10px}
 #searchstatus{color:var(--muted);font-size:.9em}
 mark.searchmark{background:var(--mark);color:var(--mark-text);border-radius:3px;padding:0 1px}
+.codeblock,.richtable-wrap{direction:ltr}
 .longmsg-collapsed{max-height:16em;overflow:hidden;-webkit-mask-image:linear-gradient(to bottom,black 82%,transparent);mask-image:linear-gradient(to bottom,black 82%,transparent)}
 .longmsgtoggle{background:none;border:1px solid currentColor;border-radius:8px;color:inherit;padding:2px 10px;margin-top:6px;font-size:.85em;cursor:pointer;display:block}
 .codeblock{margin:6px 0;border-radius:8px;background:rgba(0,0,0,.3);overflow:hidden}
@@ -2886,6 +2887,50 @@ function charCapPlan(text) {
       charCapNum(CHAR_CAP - n) + " left." };
 }
 /* charcap:end */
+/* textdir:start - pure text-direction logic,
+ * node-tested by extraction, identical in both
+ * UIs. Right-to-left words rendered left-to-right
+ * in both UIs: Arabic, Hebrew, Urdu or Persian
+ * messages, and typing them in the composer or an
+ * edit box, sat on the wrong side with end
+ * punctuation and numbers at the wrong end. The
+ * plan names the direction of the first strong
+ * character, skipping digits, emoji, punctuation
+ * and other neutrals; junk and directionless text
+ * name nothing and never flip a surface. */
+function textDirStrong(code) {
+  if (code === 0x200F) return "rtl";
+  if (code === 0x200E) return "ltr";
+  if (code >= 0x0590 && code <= 0x08FF &&
+      !(code >= 0x0660 && code <= 0x0669) &&
+      !(code >= 0x06F0 && code <= 0x06F9) &&
+      !(code >= 0x07C0 && code <= 0x07C9))
+    return "rtl";
+  if (code >= 0xFB1D && code <= 0xFDFF) return "rtl";
+  if (code >= 0xFE70 && code <= 0xFEFC) return "rtl";
+  if ((code >= 0x41 && code <= 0x5A) ||
+      (code >= 0x61 && code <= 0x7A) ||
+      (code >= 0x00C0 && code <= 0x024F) ||
+      (code >= 0x0370 && code <= 0x058F) ||
+      (code >= 0x0900 && code <= 0x1FFF) ||
+      (code >= 0x3040 && code <= 0x30FF) ||
+      (code >= 0x3400 && code <= 0x9FFF) ||
+      (code >= 0xAC00 && code <= 0xD7AF) ||
+      (code >= 0xF900 && code <= 0xFAFF) ||
+      (code >= 0xFF21 && code <= 0xFF5A))
+    return "ltr";
+  return "";
+}
+function textDirPlan(text) {
+  if (typeof text !== "string") return "";
+  var n = Math.min(text.length, 4000);
+  for (var i = 0; i < n; i++) {
+    var dir = textDirStrong(text.charCodeAt(i));
+    if (dir) return dir;
+  }
+  return "";
+}
+/* textdir:end */
 /* longmsg:start \u2014 pure long-message
  * collapse logic, node-tested by extraction,
  * identical in both UIs. Long messages
@@ -14981,7 +15026,15 @@ try{Object.defineProperty(entry,"_longMsgPaint",
 {value:paint,configurable:true});}
 catch(e){entry._longMsgPaint=paint;}}
 paint();return btn;}
-function renderRichText(body,text){body.textContent="";
+function applyTextDir(node,text){if(!node)return;
+var dir=textDirPlan(text);
+if(dir)node.dir=dir;
+else if(node.removeAttribute)node.removeAttribute("dir");}
+function refreshTextDir(){
+var input=document.getElementById("text");
+if(input)applyTextDir(input,input.value);}
+function renderRichText(body,text){applyTextDir(body,text);
+body.textContent="";
 parseCodeSegments(text).forEach(function(seg){
 if(seg.type==="code"){
 var wrap=document.createElement("div");
@@ -16120,9 +16173,9 @@ function refreshEditCount(){
 var plan=charCapPlan(box.value);
 editCount.textContent=plan.label;
 editCount.hidden=!plan.show;}
-growBox(box);refreshEditCount();
+growBox(box);refreshEditCount();applyTextDir(box,box.value);
 box.addEventListener("input",function(){growBox(box);
-refreshEditCount();});
+refreshEditCount();applyTextDir(box,box.value);});
 if(!restored||restored.focus)box.focus();
 if(restored&&restored.focus&&
 typeof restored.selStart==="number"&&box.setSelectionRange){
@@ -20681,7 +20734,7 @@ if(!input||!node)return;
 var plan=charCapPlan(input.value);
 node.textContent=plan.label;node.hidden=!plan.show;}
 function slashComposerWritten(){
-growComposer();refreshCharCount();
+growComposer();refreshCharCount();refreshTextDir();
 if(typeof slashState==="undefined"||!slashState)return;
 if(slashWritePlan(slashState.open,
 slashState.pending).update)slashUpdate();}
@@ -20708,7 +20761,8 @@ slashState.items=[];slashState.active=-1;
 slashRender("Command suggestions unavailable — "+
 "typing and sending still work.");});},120);}
 document.getElementById("text").addEventListener("input",function(){
-growComposer();refreshCharCount();saveDraft();slashUpdate();});
+growComposer();refreshCharCount();refreshTextDir();
+saveDraft();slashUpdate();});
 document.getElementById("text").addEventListener("keydown",function(ev){
 var action=slashKeyAction(ev.key,slashState.open,
 slashState.items.length);

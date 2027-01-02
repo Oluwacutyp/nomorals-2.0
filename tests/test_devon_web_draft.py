@@ -140,6 +140,7 @@ console.log(JSON.stringify(out));
                 '$("chat-input").addEventListener("input", '
                 'function () {\n    growComposer();\n'
                 '    refreshCharCount();\n'
+                '    refreshTextDir();\n'
                 '    saveDraft();\n    slashUpdate();',
                 "restoreDraft();",
                 "clearDraft();",
@@ -155,7 +156,8 @@ console.log(JSON.stringify(out));
                 'var DKEY="devon.console.draft.v1";',
                 'document.getElementById("text")'
                 '.addEventListener("input",function(){\n'
-                'growComposer();refreshCharCount();saveDraft();slashUpdate();});',
+                'growComposer();refreshCharCount();refreshTextDir();\n'
+                'saveDraft();slashUpdate();});',
                 "restoreDraft();",
                 "clearDraft();",
                 "localStorage.setItem(DKEY,",

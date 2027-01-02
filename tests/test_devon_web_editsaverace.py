@@ -75,7 +75,7 @@ console.log("ok");
         # Vercel: buttons disable in flight, success consults
         # the plan before done(), base moves to saved text.
         j = JS.index("function startEdit(entry, bubble")
-        seg = JS[j:j + 3300]  # audit76 cancel handler
+        seg = JS[j:j + 3450]  # audit76/79 handlers
         self.assertIn("save.disabled = true", seg)
         self.assertIn("cancel.disabled = true", seg)
         self.assertIn("editSavePlan(sentText, box.value)",
@@ -90,7 +90,7 @@ console.log("ok");
         # Console: same shape, compact style.
         con = web_mod._CONSOLE_PAGE
         k = con.index("function startEdit(e,row,restored)")
-        seg = con[k:k + 2400]  # audit76 cancel handler
+        seg = con[k:k + 2500]  # audit76/79 handlers
         self.assertIn("save.disabled=true", seg)
         self.assertIn("cancel.disabled=true", seg)
         self.assertIn("editSavePlan(text,box.value)", seg)
