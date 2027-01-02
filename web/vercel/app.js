@@ -2834,7 +2834,13 @@ function jumpBehavior() {
  * take the direction of their own words, so a
  * mixed-direction message renders every block on
  * its own side instead of inheriting the body's
- * single direction. */
+ * single direction. Scripts beyond the BMP
+ * (Adlam, Hanifi Rohingya, Old Hungarian and the
+ * other astral right-to-left scripts, Deseret and
+ * kin on the left) count too: the scan walks code
+ * points, not UTF-16 halves, so an astral letter
+ * is the first strong character it looks like
+ * instead of being skipped for whatever follows. */
 function textDirStrong(code) {
   if (code === 0x200F) return "rtl";
   if (code === 0x200E) return "ltr";
@@ -2845,6 +2851,28 @@ function textDirStrong(code) {
     return "rtl";
   if (code >= 0xFB1D && code <= 0xFDFF) return "rtl";
   if (code >= 0xFE70 && code <= 0xFEFC) return "rtl";
+  if ((code >= 0x10840 && code <= 0x10855) ||
+      (code >= 0x10860 && code <= 0x1087F) ||
+      (code >= 0x10880 && code <= 0x1089F) ||
+      (code >= 0x108E0 && code <= 0x108FF) ||
+      (code >= 0x10900 && code <= 0x1091F) ||
+      (code >= 0x10920 && code <= 0x1093F) ||
+      (code >= 0x10A60 && code <= 0x10A7F) ||
+      (code >= 0x10A80 && code <= 0x10A9F) ||
+      (code >= 0x10B40 && code <= 0x10B5F) ||
+      (code >= 0x10B60 && code <= 0x10B7F) ||
+      (code >= 0x10C00 && code <= 0x10C4F) ||
+      (code >= 0x10C80 && code <= 0x10CFF) ||
+      (code >= 0x10D00 && code <= 0x10D8F) ||
+      (code >= 0x10E80 && code <= 0x10EBF) ||
+      (code >= 0x10F30 && code <= 0x10F6F) ||
+      (code >= 0x10F70 && code <= 0x10FAF) ||
+      (code >= 0x10FB0 && code <= 0x10FDF) ||
+      (code >= 0x10FE0 && code <= 0x10FFF) ||
+      (code >= 0x1E900 && code <= 0x1E95F &&
+       !(code >= 0x1E950 && code <= 0x1E959)) ||
+      (code >= 0x1EE00 && code <= 0x1EEFF))
+    return "rtl";
   if ((code >= 0x41 && code <= 0x5A) ||
       (code >= 0x61 && code <= 0x7A) ||
       (code >= 0x00C0 && code <= 0x024F) ||
@@ -2854,16 +2882,29 @@ function textDirStrong(code) {
       (code >= 0x3400 && code <= 0x9FFF) ||
       (code >= 0xAC00 && code <= 0xD7AF) ||
       (code >= 0xF900 && code <= 0xFAFF) ||
-      (code >= 0xFF21 && code <= 0xFF5A))
+      (code >= 0xFF21 && code <= 0xFF5A) ||
+      (code >= 0x10000 && code <= 0x100FA) ||
+      (code >= 0x10300 && code <= 0x1034F) ||
+      (code >= 0x10380 && code <= 0x1039F) ||
+      (code >= 0x10400 && code <= 0x104AF) ||
+      (code >= 0x104B0 && code <= 0x104FF) ||
+      (code >= 0x10500 && code <= 0x105BF) ||
+      (code >= 0x10600 && code <= 0x1077F) ||
+      (code >= 0x10800 && code <= 0x1083F) ||
+      (code >= 0x11800 && code <= 0x1184F) ||
+      (code >= 0x18800 && code <= 0x18AFF) ||
+      (code >= 0x20000 && code <= 0x2FA1F))
     return "ltr";
   return "";
 }
 function textDirPlan(text) {
   if (typeof text !== "string") return "";
   var n = Math.min(text.length, 4000);
-  for (var i = 0; i < n; i++) {
-    var dir = textDirStrong(text.charCodeAt(i));
+  for (var i = 0; i < n;) {
+    var code = text.codePointAt(i);
+    var dir = textDirStrong(code);
     if (dir) return dir;
+    i += code > 0xFFFF ? 2 : 1;
   }
   return "";
 }
