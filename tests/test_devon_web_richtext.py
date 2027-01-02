@@ -192,7 +192,8 @@ console.log(JSON.stringify(out));
         self.assertIn("parseCodeSegments(text)", JS)
         self.assertIn('a.rel = "noopener noreferrer"', JS)
         self.assertIn('a.target = "_blank"', JS)
-        self.assertIn("safeRichHref(m[2])", JS)
+        self.assertIn(
+            "decodeRichEntities(linkDest.href)", JS)
         self.assertNotIn("body.innerHTML", JS)
         self.assertNotIn("_body.innerHTML", JS)
         for cls in (".chat-rich-paragraph", ".chat-rich-heading",

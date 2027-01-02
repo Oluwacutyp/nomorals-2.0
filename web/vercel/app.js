@@ -2288,19 +2288,57 @@ function readAloudSpeechText(raw) {
   text = text.replace(
     /<a\b[^<>]*>([\s\S]{0,1000}?)<\/a\s*>/gi, "$1");
   text = text.replace(/<br\s*\/?>/gi, " ");
-  text = text.replace(
-    /\[!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)\]\((?:[^()]|\([^()]*\))*\)/g,
-    function (m, alt) {
-      return alt.trim() ? " Image: " + alt.trim() + ". "
-        : " Image skipped. ";
-    });
-  text = text.replace(
-    /!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g,
-    function (m, alt) {
-      return alt.trim() ? " Image: " + alt.trim() + ". "
-        : " Image skipped. ";
-    });
-  text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  if (typeof richBracketLabelAt === "function" &&
+      typeof richLinkedImageAt === "function") {
+    /* Balanced labels speak their words: a citation
+     * label [see [1] note](...) is spoken whole, not
+     * as bracket soup plus "(link)". */
+    var spoken = "", si = 0;
+    while (si < text.length) {
+      var slinked = text.charAt(si) === "["
+        ? richLinkedImageAt(text, si) : null;
+      if (slinked) {
+        spoken += slinked.alt.trim()
+          ? " Image: " + slinked.alt.trim() + ". "
+          : " Image skipped. ";
+        si += slinked.length; continue;
+      }
+      var sbang = text.slice(si, si + 2) === "![";
+      var slab = text.charAt(si) === "[" || sbang
+        ? richBracketLabelAt(text, sbang ? si + 1 : si)
+        : null;
+      var sdest = slab
+        ? richLinkDestAt(text,
+            (sbang ? si + 1 : si) + slab.length)
+        : null;
+      if (slab && sdest && (sbang || slab.label)) {
+        spoken += sbang
+          ? (slab.label.trim()
+            ? " Image: " + slab.label.trim() + ". "
+            : " Image skipped. ")
+          : slab.label;
+        si = (sbang ? si + 1 : si) + slab.length +
+          sdest.length;
+        continue;
+      }
+      spoken += text.charAt(si); si++;
+    }
+    text = spoken;
+  } else {
+    text = text.replace(
+      /\[!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)\]\((?:[^()]|\([^()]*\))*\)/g,
+      function (m, alt) {
+        return alt.trim() ? " Image: " + alt.trim() + ". "
+          : " Image skipped. ";
+      });
+    text = text.replace(
+      /!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g,
+      function (m, alt) {
+        return alt.trim() ? " Image: " + alt.trim() + ". "
+          : " Image skipped. ";
+      });
+    text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  }
   text = text.replace(/https?:\/\/[^\s)]+/g, "link");
   text = text.replace(/``([\s\S]*?)``/g, "$1");
   text = text.replace(/`([^`]+)`/g, "$1");
@@ -16011,7 +16049,27 @@ function extractEntryLinks(text) {
   /* A linked image lists its destination under the alt
    * text once; the image file itself is not a link the
    * reader was offered. */
-  s = s.replace(
+  if (typeof richLinkedImageAt === "function") {
+    var linkedOut = "", li = 0;
+    while (li < s.length) {
+      var plinked = s.charAt(li) === "["
+        ? richLinkedImageAt(s, li) : null;
+      if (plinked) {
+        var pdest = safeRichHref(
+          decodeRichEntities(plinked.href));
+        var pimg = safeRichHref(
+          decodeRichEntities(plinked.src));
+        if (pdest) add(pdest, plinked.alt);
+        else if (pimg && /^https:/i.test(pimg)) {
+          add(pimg, plinked.alt);
+        }
+        linkedOut += " ";
+        li += plinked.length; continue;
+      }
+      linkedOut += s.charAt(li); li++;
+    }
+    s = linkedOut;
+  } else s = s.replace(
     /\[!\[([^\]\n]*)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+?))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/gi,
     function (whole, alt, angleSrc, src,
         angleHref, href) {
@@ -16068,12 +16126,36 @@ function extractEntryLinks(text) {
       if (src) add(src, attrs.alt || "Image");
       return " ";
     });
-  var md = /\[([^\]\n]+)\]\(\s*(?:<(https?:\/\/[^<>\s]+)>|(https?:\/\/(?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/gi, m;
-  var masked = s.replace(md, function (whole, label,
-      angleHref, href) {
-    add(angleHref || href, label);
-    return " ";
-  });
+  var m;
+  var masked;
+  if (typeof richBracketLabelAt === "function" &&
+      typeof richLinkDestAt === "function") {
+    /* Balanced labels list under their chosen words:
+     * [see [1] note](...) lists as "see [1] note",
+     * never as the bare address. */
+    var mdOut = "", mi = 0;
+    while (mi < s.length) {
+      var mlab = s.charAt(mi) === "["
+        ? richBracketLabelAt(s, mi) : null;
+      var mdest = mlab && mlab.label
+        ? richLinkDestAt(s, mi + mlab.length) : null;
+      if (mlab && mdest &&
+          /^https?:\/\//i.test(mdest.href)) {
+        add(mdest.href, mlab.label);
+        mdOut += " ";
+        mi += mlab.length + mdest.length; continue;
+      }
+      mdOut += s.charAt(mi); mi++;
+    }
+    masked = mdOut;
+  } else {
+    var md = /\[([^\]\n]+)\]\(\s*(?:<(https?:\/\/[^<>\s]+)>|(https?:\/\/(?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/gi;
+    masked = s.replace(md, function (whole, label,
+        angleHref, href) {
+      add(angleHref || href, label);
+      return " ";
+    });
+  }
   var bare = /https?:\/\/[^\s<>"']+/gi;
   while ((m = bare.exec(masked)) !== null) {
     var url = m[0];
@@ -17265,6 +17347,63 @@ function richMaskSpoilers(s, replacement) {
   }
   return out;
 }
+/* Link labels balance: [see [1] note](...) is one
+ * link whose label keeps its inner brackets, the
+ * citation style a model writes. Brackets inside a
+ * code span or escaped never count, and a label
+ * never crosses a line or grows past 1000 chars. */
+function richBracketLabelAt(s, i) {
+  if (s.charAt(i) !== "[") return null;
+  var depth = 1, j = i + 1;
+  while (j < s.length && j - i <= 1000) {
+    var ch = s.charAt(j);
+    if (ch === "\n") return null;
+    if (ch === "\\" && "[]`\\".indexOf(
+        s.charAt(j + 1)) !== -1) {
+      j += 2; continue;
+    }
+    if (ch === "`") {
+      var span = richCodeSpanAt(s, j);
+      if (span) { j += span.length; continue; }
+      var run = 0;
+      while (s.charAt(j + run) === "`") run++;
+      j += run; continue;
+    }
+    if (ch === "[") depth++;
+    else if (ch === "]") {
+      depth--;
+      if (!depth) {
+        return { label: s.slice(i + 1, j),
+          length: j + 1 - i };
+      }
+    }
+    j++;
+  }
+  return null;
+}
+function richLinkDestAt(s, i) {
+  if (s.charAt(i) !== "(") return null;
+  var m = s.slice(i).match(
+    /^\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/);
+  if (!m) return null;
+  return { href: m[1] || m[2],
+    title: m[3] || m[4] || m[5] || "",
+    length: m[0].length };
+}
+function richLinkedImageAt(s, i) {
+  if (s.slice(i, i + 3) !== "[![") return null;
+  var alt = richBracketLabelAt(s, i + 2);
+  if (!alt) return null;
+  var src = richLinkDestAt(s, i + 2 + alt.length);
+  if (!src) return null;
+  var close = i + 2 + alt.length + src.length;
+  if (s.charAt(close) !== "]") return null;
+  var dest = richLinkDestAt(s, close + 1);
+  if (!dest) return null;
+  return { alt: alt.label, src: src.href,
+    href: dest.href, title: dest.title,
+    length: close + 1 + dest.length - i };
+}
 function richInlineTokens(text, allowLinks) {
   var s = String(text === undefined || text === null ? "" : text);
   var out = [], buf = "";
@@ -17342,17 +17481,17 @@ function richInlineTokens(text, allowLinks) {
       }
       i += spoiler.length; continue;
     }
-    if (allowLinks &&
-        (m = rest.match(/^\[!\[([^\]\n]*)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+?))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"([^\"\n]*)\"|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/i))) {
+    var linked = allowLinks
+      ? richLinkedImageAt(s, i) : null;
+    if (linked) {
       var linkedSrc = safeRichHref(
-        decodeRichEntities(m[2] || m[3]));
+        decodeRichEntities(linked.src));
       var linkedHref = safeRichHref(
-          decodeRichEntities(m[4])) ||
-        safeRichHref(decodeRichEntities(m[5]));
-      var linkedAlt =(function(s){var c=s.slice(0,200);return /^[\p{M}\u200D\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*(?:\u200D[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*)*)$/u,""):c})(decodeRichEntities(m[1])
+        decodeRichEntities(linked.href));
+      var linkedAlt =(function(s){var c=s.slice(0,200);return /^[\p{M}\u200D\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*(?:\u200D[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*)*)$/u,""):c})(decodeRichEntities(linked.alt)
         .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
       var linkedTitle =(function(s){var c=s.slice(0,200);return /^[\p{M}\u200D\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*(?:\u200D[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*)*)$/u,""):c})(decodeRichEntities(
-        m[6] || m[7] || m[8] || "")
+        linked.title)
         .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
       flush();
       if (linkedSrc && /^https:/i.test(linkedSrc) &&
@@ -17383,16 +17522,19 @@ function richInlineTokens(text, allowLinks) {
           text: linkedAlt ? "Image: " + linkedAlt
             : "Image" });
       }
-      i += m[0].length; continue;
+      i += linked.length; continue;
     }
-    if (allowLinks &&
-        (m = rest.match(/^!\[([^\]\n]*)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+?))(?:\s+(?:\"([^\"\n]*)\"|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/i))) {
+    var imgLab = allowLinks && rest.slice(0, 2) === "!["
+      ? richBracketLabelAt(s, i + 1) : null;
+    var imgDest = imgLab
+      ? richLinkDestAt(s, i + 1 + imgLab.length) : null;
+    if (imgLab && imgDest) {
       var imgHref = safeRichHref(
-        decodeRichEntities(m[2] || m[3]));
-      var imgAlt =(function(s){var c=s.slice(0,200);return /^[\p{M}\u200D\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*(?:\u200D[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*)*)$/u,""):c})(decodeRichEntities(m[1])
+        decodeRichEntities(imgDest.href));
+      var imgAlt =(function(s){var c=s.slice(0,200);return /^[\p{M}\u200D\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*(?:\u200D[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*)*)$/u,""):c})(decodeRichEntities(imgLab.label)
         .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
       var imgTitle =(function(s){var c=s.slice(0,200);return /^[\p{M}\u200D\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*(?:\u200D[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*)*)$/u,""):c})(decodeRichEntities(
-        m[4] || m[5] || m[6] || "")
+        imgDest.title)
         .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
       flush();
       if (imgHref && /^https:/i.test(imgHref)) {
@@ -17415,23 +17557,26 @@ function richInlineTokens(text, allowLinks) {
           text: imgAlt ? "Image: " + imgAlt
             : "Image" });
       }
-      i += m[0].length; continue;
+      i += 1 + imgLab.length + imgDest.length; continue;
     }
-    if (allowLinks &&
-        (m = rest.match(/^\[([^\]\n]+)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/))) {
-      m[2] = decodeRichEntities(m[2]);
-      m[3] = decodeRichEntities(m[3]);
-      var href = safeRichHref(m[2]) || safeRichHref(m[3]);
+    var linkLab = allowLinks && rest.charAt(0) === "["
+      ? richBracketLabelAt(s, i) : null;
+    var linkDest = linkLab && linkLab.label
+      ? richLinkDestAt(s, i + linkLab.length) : null;
+    if (linkLab && linkDest) {
+      var href = safeRichHref(
+        decodeRichEntities(linkDest.href));
       if (href) {
         flush();
         var linkTok = { type: "link", href: href,
-          children: richInlineTokens(m[1], false) };
+          children: richInlineTokens(
+            linkLab.label, false) };
         var linkTitle =(function(s){var c=s.slice(0,200);return /^[\p{M}\u200D\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*(?:\u200D[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*)*)$/u,""):c})(decodeRichEntities(
-          m[4] || m[5] || m[6] || "")
+          linkDest.title)
           .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
         if (linkTitle) linkTok.title = linkTitle;
         out.push(linkTok);
-        i += m[0].length; continue;
+        i += linkLab.length + linkDest.length; continue;
       }
     }
     if (rest[0] === "<" &&
@@ -17749,14 +17894,20 @@ function resolveRichRefs(text) {
   }
   for (i = 0; i < lines.length; i++) {
     defLine.push("");
-    m = lines[i].match(/^\s{0,3}\[([^\]\n]{1,100})\]:[ \t]*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/);
-    if (!m || m[1].charAt(0) === "^") continue;
-    var href = safeRichHref(m[2] || m[3]);
+    var defIndent = lines[i].match(/^\s{0,3}/)[0].length;
+    var defLab = richBracketLabelAt(lines[i], defIndent);
+    m = defLab && defLab.label.length >= 1 &&
+        defLab.label.length <= 100
+      ? lines[i].slice(defIndent + defLab.length).match(
+        /^:[ \t]*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/)
+      : null;
+    if (!m || defLab.label.charAt(0) === "^") continue;
+    var href = safeRichHref(m[1] || m[2]);
     if (!href) continue;
-    var key = norm(m[1]);
+    var key = norm(defLab.label);
     if (!key || defs[key]) continue;
     defs[key] = { href: href,
-      title:(function(s){var c=s.slice(0,200);return /^[\p{M}\u200D\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*(?:\u200D[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*)*)$/u,""):c})((m[4] || m[5] || m[6] || "").trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2") };
+      title:(function(s){var c=s.slice(0,200);return /^[\p{M}\u200D\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*(?:\u200D[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*)*)$/u,""):c})((m[3] || m[4] || m[5] || "").trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2") };
     defLine[i] = key;
   }
   if (!Object.keys(defs).length) return s;
@@ -17822,30 +17973,45 @@ function resolveRichRefs(text) {
         return "[" + inline(alt, imgDef, true) + "](" +
           dest + ")";
       });
-    masked = masked.replace(
-      /(!?)\[([^\]\n]*)\]\[([^\]\n]*)\]/g,
-      function (whole, bang, label, id, offset, wholeLine) {
-        if (offset > 0 && wholeLine[offset - 1] === "\\") {
-          return whole;
+    /* Full, collapsed and shortcut references, with
+     * balanced labels: [a [b] c][id] resolves whole. */
+    var resolved = "", ri = 0;
+    while (ri < masked.length) {
+      var bang = masked.charAt(ri) === "!" &&
+        masked.charAt(ri + 1) === "[";
+      var start = bang ? ri + 1 : ri;
+      var lab = masked.charAt(start) === "[" &&
+          masked.charAt(start - 1) !== "\\"
+        ? richBracketLabelAt(masked, start) : null;
+      if (lab) {
+        var after = start + lab.length;
+        var idLab = masked.charAt(after) === "["
+          ? richBracketLabelAt(masked, after) : null;
+        if (idLab && (bang || lab.label)) {
+          var fkey = norm(idLab.label || lab.label);
+          var fdef = defs[fkey];
+          if (fdef) {
+            used[fkey] = true;
+            resolved += inline(lab.label, fdef, bang);
+            ri = after + idLab.length; continue;
+          }
+        } else if (!idLab &&
+            masked.charAt(after) !== "(" &&
+            masked.charAt(after) !== "[" &&
+            lab.label &&
+            (bang || !/^[xX ]$/.test(lab.label))) {
+          var skey = norm(lab.label);
+          var sdef = defs[skey];
+          if (sdef) {
+            used[skey] = true;
+            resolved += inline(lab.label, sdef, bang);
+            ri = after; continue;
+          }
         }
-        if (!bang && !label) return whole;
-        var key = norm(id || label), def = defs[key];
-        if (!def) return whole;
-        used[key] = true;
-        return inline(label, def, !!bang);
-      });
-    masked = masked.replace(
-      /(!?)\[([^\]\n]+)\](?![\[(])/g,
-      function (whole, bang, label, offset, wholeLine) {
-        if (offset > 0 && wholeLine[offset - 1] === "\\") {
-          return whole;
-        }
-        if (!bang && /^[xX ]$/.test(label)) return whole;
-        var key = norm(label), def = defs[key];
-        if (!def) return whole;
-        used[key] = true;
-        return inline(label, def, !!bang);
-      });
+      }
+      resolved += masked.charAt(ri); ri++;
+    }
+    masked = resolved;
     return masked.replace(/\u0000([0-9]+)\u0000/g,
       function (whole, idx) {
         return spans[Number(idx)] || whole;
