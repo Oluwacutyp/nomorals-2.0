@@ -19685,6 +19685,42 @@ function parseRichBlocks(text, keepMarkers) {
       /^\s{0,6}[0-9]{1,9}[.)]\s+\S/.test(line) ||
       /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line);
   }
+  /* Lazy continuation: a wrapped quote or list item
+   * whose next paragraph line drops the > marker or
+   * the indent is still the same block (the form
+   * models and people both emit), not a stray
+   * paragraph splitting it in two. Only an open
+   * paragraph claims the line: a blank line, a
+   * heading, rule, fence, table, other list or any
+   * block start still ends the block, and a quote
+   * ending on a heading or a bare alert marker has
+   * no open paragraph to continue. */
+  function lazyParaOpen(textLines) {
+    if (!textLines.length) return false;
+    var last = textLines[textLines.length - 1];
+    while (/^\s{0,3}>/.test(last)) {
+      last = last.replace(/^\s{0,3}>\s?/, "");
+    }
+    if (!last.trim()) return false;
+    if (/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/i
+        .test(last.trim())) return false;
+    return !isBlockStart(last) &&
+      !/^\s{0,3}(```|~~~)/.test(last) &&
+      !/^\s{0,3}(=+|-+)\s*$/.test(last) &&
+      !/^\s*\|/.test(last) &&
+      !/^\s*:\s/.test(last) &&
+      !/^\s{0,3}<\/?(div|table|pre|ul|ol|blockquote|h[1-6]|p|details)\b/i
+        .test(last);
+  }
+  function lazyLine(line, idx) {
+    return !!line.trim() && !isBlockStart(line) &&
+      !/^\s{0,3}(```|~~~)/.test(line) &&
+      !/^\s{0,3}(=+|-+)\s*$/.test(line) &&
+      !/^\s{0,3}<\/?(div|table|pre|ul|ol|blockquote|h[1-6]|p|details)\b/i
+        .test(line) &&
+      !parseTableAt(lines, idx) &&
+      !parseDefListAt(lines, idx);
+  }
   while (i < lines.length) {
     var line = lines[i], m = null;
     if (!line.trim()) { i++; continue; }
@@ -19742,9 +19778,15 @@ function parseRichBlocks(text, keepMarkers) {
     }
     if (/^\s{0,3}>/.test(line)) {
       var quote = [];
-      while (i < lines.length && /^\s{0,3}>/.test(lines[i])) {
-        quote.push(lines[i].replace(/^\s{0,3}>\s?/, ""));
-        i++;
+      while (i < lines.length) {
+        if (/^\s{0,3}>/.test(lines[i])) {
+          quote.push(lines[i].replace(/^\s{0,3}>\s?/, ""));
+          i++; continue;
+        }
+        if (lazyParaOpen(quote) && lazyLine(lines[i], i)) {
+          quote.push(lines[i]); i++; continue;
+        }
+        break;
       }
       var alertM = quote.length && quote[0].match(
         /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(.*)$/i);
@@ -19823,6 +19865,15 @@ function parseRichBlocks(text, keepMarkers) {
             (pendingBlank ? "\n\n" : "\n") +
             cur.replace(/^\s{1,2}/, "");
           pendingBlank = false;
+          i++; continue;
+        }
+        if (items.length && !pendingBlank &&
+            lazyParaOpen(
+              items[items.length - 1].text.split("\n")) &&
+            lazyLine(cur, i)) {
+          /* Lazy continuation: the wrapped line dropped
+           * its indent but still belongs to the item. */
+          items[items.length - 1].text += "\n" + cur;
           i++; continue;
         }
         break;
