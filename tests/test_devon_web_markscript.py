@@ -169,7 +169,7 @@ console.log(JSON.stringify(out));
         cell = d["table"]["blocks"][0]["rows"][0][0]
         self.assertEqual(cell, "==cell== H~2~O")
         self.assertEqual(d["table"]["speech"],
-                         ", A, cell H2O,")
+                         "A. cell H2O")
         # Literal forms stay literal.
         for case in ("compare", "unclosed", "tildePath",
                      "caretMath", "approx"):

@@ -2556,15 +2556,43 @@ function readAloudSpeechText(raw) {
   if (typeof decodeRichEntities === "function") {
     text = decodeRichEntities(text);
   }
-  var lines = text.split(String.fromCharCode(10)).map(
+  /* Block furniture speaks as render shows it, in
+   * containers too: quote markers come off before
+   * the rule, setext and table-separator tests, so
+   * a quoted table never speaks its separator row
+   * and a quoted rule or underline never speaks
+   * raw. A line is a table row only beside a real
+   * separator row, so a pipe in prose stays a pipe
+   * instead of becoming a comma. */
+  var speechRawLines =
+    text.split(String.fromCharCode(10));
+  var speechBare = speechRawLines.map(function (line) {
+    return line.trim().replace(/^(\s{0,3}>\s?)+/, "");
+  });
+  var speechTableRow = speechBare.map(function () {
+    return false;
+  });
+  speechBare.forEach(function (bare, idx) {
+    if (bare.indexOf("|") >= 0 &&
+        /^\|?[\s:|-]+$/.test(bare) &&
+        bare.indexOf("-") >= 0 && idx > 0 &&
+        speechBare[idx - 1]) {
+      speechTableRow[idx - 1] = true;
+      for (var r = idx + 1; r < speechBare.length; r++) {
+        if (!speechBare[r] ||
+            speechBare[r].indexOf("|") === -1) break;
+        speechTableRow[r] = true;
+      }
+    }
+  });
+  var lines = speechRawLines.map(
     function (line, lineIdx, allLines) {
-      var s = line.trim();
+      var s = speechBare[lineIdx];
       if (/^(-\s*){3,}$|^(\*\s*){3,}$|^(_\s*){3,}$/.test(s)) return "";
       if (/^=+$|^-+$/.test(s)) return "";
       if (s.indexOf("|") >= 0 &&
           /^\|?[\s:|-]+$/.test(s) &&
           s.indexOf("-") >= 0) return "";
-      s = s.replace(/^(\s{0,3}>\s?)+/, "");
       var alert = s.match(
         /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(.*)$/i);
       if (alert) {
@@ -2575,7 +2603,7 @@ function readAloudSpeechText(raw) {
       }
       var wasHead = /^#{1,6}\s+/.test(s) ||
         (/^\s{0,3}(=+|-+)\s*$/.test(
-          allLines[lineIdx + 1] || "") &&
+          speechBare[lineIdx + 1] || "") &&
           !!s && !/^[-*+]\s/.test(s));
       var wasAtx = /^#{1,6}\s+/.test(s);
       s = s.replace(/^#{1,6}\s+/, "");
@@ -2590,10 +2618,38 @@ function readAloudSpeechText(raw) {
           /\s+\{(?:[#.][^{}]*|[^{}]*\s[#.][^{}]*)\}\s*$/,
           "");
       }
-      s = s.replace(/^[-*+]\s+\[[ xX]\]\s+/, "");
-      s = s.replace(/^[-*+]\s+/, "");
-      s = s.replace(/^\d+[.)]\s+/, "");
-      s = s.replace(/\|/g, ", ");
+      /* A task speaks its state and an ordered item
+       * its number, as render shows them: dropping
+       * both left "todo item. done item" with no
+       * way to tell which was done, and steps with
+       * no numbers. */
+      var task = s.match(
+        /^(?:[-*+]|(\d+)[.)])\s+\[([ xX])\]\s+(.*)$/);
+      if (task) {
+        s = (task[1] ? task[1] + ". " : "") +
+          (task[2] === " " ? "Unchecked: "
+            : "Checked: ") + task[3];
+      } else {
+        s = s.replace(/^[-*+]\s+/, "");
+        s = s.replace(/^(\d+)[.)]\s+/, "$1. ");
+      }
+      /* A definition colon is furniture when a term
+       * (or a previous definition) stands above it;
+       * an orphan colon line and ":30" stay words. */
+      if (/^:\s+/.test(s) && lineIdx > 0 &&
+          speechBare[lineIdx - 1]) {
+        s = s.replace(/^:\s+/, "");
+      }
+      if (speechTableRow[lineIdx]) {
+        var escPipe =
+          String.fromCharCode(0xE009) + "|";
+        s = s.split(escPipe).join(
+          String.fromCharCode(0xE00C));
+        s = s.replace(/^\|/, "").replace(/\|$/, "");
+        s = s.replace(/\s*\|\s*/g, ", ");
+        s = s.split(String.fromCharCode(0xE00C))
+          .join(escPipe);
+      }
       return s;
     });
   text = lines.join(". ");
