@@ -25533,14 +25533,62 @@ class WebAdapter(ChatAdapter):
         draft_before = json.dumps(
             self._composer_draft, sort_keys=True)
         trimmed = self._trim_transcript_locked()
+        copies_rebuilt = \
+            self._rebuild_transcript_copies_locked()
         if self._rebuild_pending_quotes_locked():
             self._persist_scheduled_locked()
         # A load-time trim (or a draft quote whose target
         # is no longer retained) must not leave the stale
         # words in the store until the next persist.
-        if trimmed or draft_before != json.dumps(
-                self._composer_draft, sort_keys=True):
+        if trimmed or copies_rebuilt or \
+                draft_before != json.dumps(
+                    self._composer_draft, sort_keys=True):
             self._persist_transcript_locked()
+
+    def _rebuild_transcript_copies_locked(self) -> bool:
+        """Rewrite retained quote/update copies on load.
+
+        Edit/delete rewrites every copy in-process and load
+        already rebuilds the pending/delivered copies, but a
+        persisted store whose update copies or retained-entry
+        quote copies are stale (pre-duplicated store, older
+        writer) served them verbatim after reload: sync
+        updates resurrected edited-out and deleted words, and
+        a retained reply kept quoting words its retained
+        target no longer held. Rebuild both from the retained
+        entries; a quote whose target aged out keeps its
+        history snapshot untouched. Returns True when a copy
+        changed. Lock held.
+        """
+        by_id = {e["id"]: e for e in self._transcript}
+        changed = False
+        for entry in self._transcript:
+            quote = entry.get("quote")
+            if not isinstance(quote, dict):
+                continue
+            if entry.get("deleted") is True:
+                entry.pop("quote", None)
+                changed = True
+                continue
+            target = by_id.get(str(quote.get("id") or ""))
+            if target is None:
+                continue
+            rebuilt = _quote_snapshot(target)
+            if rebuilt != quote:
+                entry["quote"] = rebuilt
+                changed = True
+        for update in self._transcript_updates:
+            uentry = update.get("entry")
+            if not isinstance(uentry, dict):
+                continue
+            current = by_id.get(str(uentry.get("id") or ""))
+            if current is None:
+                continue
+            rebuilt = json.loads(json.dumps(current))
+            if rebuilt != uentry:
+                update["entry"] = rebuilt
+                changed = True
+        return changed
 
     def _rebuild_delivered_locked(self) -> bool:
         """Rewrite dedupe copies from the current entries.
