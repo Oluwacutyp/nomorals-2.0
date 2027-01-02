@@ -2241,6 +2241,9 @@ function readAloudSpeechText(raw) {
     .replace(/&lt;/g, " less than ")
     .replace(/&gt;/g, " greater than ")
     .replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+  if (typeof decodeRichEntities === "function") {
+    text = decodeRichEntities(text);
+  }
   var lines = text.split(String.fromCharCode(10)).map(
     function (line) {
       var s = line.trim();
@@ -15851,10 +15854,11 @@ function extractEntryLinks(text) {
   s = resolveRichRefs(s);
   var out = [], seen = Object.create(null);
   function add(href, label) {
-    var safe = safeRichHref(href);
+    var safe = safeRichHref(decodeRichEntities(href));
     if (!safe || seen[safe]) return;
     seen[safe] = true;
-    var words = String(label || "").replace(/\\s+/g, " ")
+    var words = decodeRichEntities(label || "")
+      .replace(/\\s+/g, " ")
       .trim().slice(0, 200);
     out.push({ href: safe, label: words || safe });
   }
@@ -15876,7 +15880,9 @@ function extractEntryLinks(text) {
   var bare = /https?:\\/\\/[^\\s<>"']+/gi;
   while ((m = bare.exec(masked)) !== null) {
     var url = m[0];
-    while (url && ".,;:!?".indexOf(url[url.length - 1]) !== -1) {
+    while (url && ".,;:!?".indexOf(url[url.length - 1]) !== -1 &&
+        !/&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);$/
+          .test(url)) {
       url = url.slice(0, -1);
     }
     while (url && url[url.length - 1] === ")" &&
@@ -15891,7 +15897,9 @@ function extractEntryLinks(text) {
   var wwwRe = /(^|[^A-Za-z0-9._%+\\/@-])(www\\.[A-Za-z0-9][A-Za-z0-9.-]*\\.[A-Za-z]{2,}(?::[0-9]{1,5})?(?:[/?#][^\\s<>"']*)?)/gi;
   while ((m = wwwRe.exec(masked)) !== null) {
     var www = m[2];
-    while (www && ".,;:!?".indexOf(www[www.length - 1]) !== -1) {
+    while (www && ".,;:!?".indexOf(www[www.length - 1]) !== -1 &&
+        !/&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);$/
+          .test(www)) {
       www = www.slice(0, -1);
     }
     while (www && www[www.length - 1] === ")" &&
@@ -16525,8 +16533,100 @@ function codeItemLabel(item) {
  * length, so code containing a backtick renders whole.
  * A linked image [![alt](img)](dest) is one token: the
  * tap-to-load image, opening the destination once loaded.
+ * HTML entities (&amp;, &#8377;, &mdash;) decode in text,
+ * labels, alt text and destinations; code keeps them
+ * literal and unknown entities stay exactly as sent.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
+/* HTML entities a model emits when it copies from a web
+ * page, feed or email. Named (common set), decimal and
+ * hex forms decode; unknown names, a missing semicolon
+ * and out-of-range code points stay exactly as sent, so
+ * "AT&T" and "&banana;" are never mangled. Decoded words
+ * still reach the DOM as text nodes only. */
+var RICH_ENTITIES = {
+  amp: "&", AMP: "&", lt: "<", LT: "<", gt: ">", GT: ">",
+  quot: "\\"", QUOT: "\\"", apos: "'", nbsp: "\\u00a0",
+  copy: "\\u00a9", COPY: "\\u00a9", reg: "\\u00ae",
+  REG: "\\u00ae", trade: "\\u2122", hellip: "\\u2026",
+  mdash: "\\u2014", ndash: "\\u2013", lsquo: "\\u2018",
+  rsquo: "\\u2019", ldquo: "\\u201c", rdquo: "\\u201d",
+  laquo: "\\u00ab", raquo: "\\u00bb", times: "\\u00d7",
+  divide: "\\u00f7", plusmn: "\\u00b1", deg: "\\u00b0",
+  micro: "\\u00b5", para: "\\u00b6", middot: "\\u00b7",
+  bull: "\\u2022", dagger: "\\u2020", Dagger: "\\u2021",
+  permil: "\\u2030", prime: "\\u2032", Prime: "\\u2033",
+  larr: "\\u2190", uarr: "\\u2191", rarr: "\\u2192",
+  darr: "\\u2193", harr: "\\u2194", minus: "\\u2212",
+  lowast: "\\u2217", radic: "\\u221a", infin: "\\u221e",
+  ang: "\\u2220", and: "\\u2227", or: "\\u2228",
+  cap: "\\u2229", cup: "\\u222a", int: "\\u222b",
+  there4: "\\u2234", sim: "\\u223c", cong: "\\u2245",
+  asymp: "\\u2248", ne: "\\u2260", equiv: "\\u2261",
+  le: "\\u2264", ge: "\\u2265", sub: "\\u2282",
+  sup: "\\u2283", nsub: "\\u2284", sube: "\\u2286",
+  supe: "\\u2287", oplus: "\\u2295", otimes: "\\u2297",
+  perp: "\\u22a5", sdot: "\\u22c5", alpha: "\\u03b1",
+  beta: "\\u03b2", gamma: "\\u03b3", delta: "\\u03b4",
+  epsilon: "\\u03b5", theta: "\\u03b8", lambda: "\\u03bb",
+  mu: "\\u03bc", pi: "\\u03c0", sigma: "\\u03c3",
+  tau: "\\u03c4", phi: "\\u03c6", omega: "\\u03c9",
+  Alpha: "\\u0391", Beta: "\\u0392", Gamma: "\\u0393",
+  Delta: "\\u0394", Theta: "\\u0398", Lambda: "\\u039b",
+  Pi: "\\u03a0", Sigma: "\\u03a3", Phi: "\\u03a6",
+  Omega: "\\u03a9", agrave: "\\u00e0", aacute: "\\u00e1",
+  acirc: "\\u00e2", atilde: "\\u00e3", auml: "\\u00e4",
+  aring: "\\u00e5", aelig: "\\u00e6", ccedil: "\\u00e7",
+  egrave: "\\u00e8", eacute: "\\u00e9", ecirc: "\\u00ea",
+  euml: "\\u00eb", igrave: "\\u00ec", iacute: "\\u00ed",
+  icirc: "\\u00ee", iuml: "\\u00ef", ntilde: "\\u00f1",
+  ograve: "\\u00f2", oacute: "\\u00f3", ocirc: "\\u00f4",
+  otilde: "\\u00f5", ouml: "\\u00f6", oslash: "\\u00f8",
+  ugrave: "\\u00f9", uacute: "\\u00fa", ucirc: "\\u00fb",
+  uuml: "\\u00fc", yacute: "\\u00fd", yuml: "\\u00ff",
+  Agrave: "\\u00c0", Aacute: "\\u00c1", Acirc: "\\u00c2",
+  Atilde: "\\u00c3", Auml: "\\u00c4", Aring: "\\u00c5",
+  AElig: "\\u00c6", Ccedil: "\\u00c7", Egrave: "\\u00c8",
+  Eacute: "\\u00c9", Ecirc: "\\u00ca", Euml: "\\u00cb",
+  Igrave: "\\u00cc", Iacute: "\\u00cd", Icirc: "\\u00ce",
+  Iuml: "\\u00cf", Ntilde: "\\u00d1", Ograve: "\\u00d2",
+  Oacute: "\\u00d3", Ocirc: "\\u00d4", Otilde: "\\u00d5",
+  Ouml: "\\u00d6", Oslash: "\\u00d8", Ugrave: "\\u00d9",
+  Uacute: "\\u00da", Ucirc: "\\u00db", Uuml: "\\u00dc",
+  Yacute: "\\u00dd", szlig: "\\u00df", cent: "\\u00a2",
+  pound: "\\u00a3", curren: "\\u00a4", yen: "\\u00a5",
+  euro: "\\u20ac", rupee: "\\u20b9", check: "\\u2713",
+  cross: "\\u2717", star: "\\u2605", hearts: "\\u2665",
+  spades: "\\u2660", clubs: "\\u2663", diams: "\\u2666",
+  ensp: "\\u2002", emsp: "\\u2003", thinsp: "\\u2009",
+  zwnj: "\\u200c", zwj: "\\u200d", lrm: "\\u200e",
+  rlm: "\\u200f", shy: "\\u00ad", iexcl: "\\u00a1",
+  iquest: "\\u00bf", sect: "\\u00a7", uml: "\\u00a8",
+  ordf: "\\u00aa", ordm: "\\u00ba", sup1: "\\u00b9",
+  sup2: "\\u00b2", sup3: "\\u00b3", frac12: "\\u00bd",
+  frac14: "\\u00bc", frac34: "\\u00be", brvbar: "\\u00a6"
+};
+function decodeRichEntities(raw) {
+  return String(raw === undefined || raw === null
+      ? "" : raw).replace(
+    /&(#(?:[0-9]{1,7}|[xX][0-9A-Fa-f]{1,6})|[A-Za-z][A-Za-z0-9]{1,31});/g,
+    function (whole, body) {
+      if (body.charAt(0) === "#") {
+        var cp = (body.charAt(1) === "x" ||
+            body.charAt(1) === "X")
+          ? parseInt(body.slice(2), 16)
+          : parseInt(body.slice(1), 10);
+        if (!cp || cp > 1114111 ||
+            (cp >= 55296 && cp <= 57343) ||
+            (cp < 32 && cp !== 9 && cp !== 10)) {
+          return whole;
+        }
+        return String.fromCodePoint(cp);
+      }
+      var value = RICH_ENTITIES[body];
+      return value === undefined ? whole : value;
+    });
+}
 function safeRichHref(raw) {
   var s = String(raw === undefined || raw === null ? "" : raw).trim();
   if (!/^https?:\\/\\/[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9](?::[0-9]{1,5})?(?:[/?#][^\\s<>"'\\\\]*)?$/i
@@ -16753,7 +16853,11 @@ function richInlineTokens(text, allowLinks) {
   var s = String(text === undefined || text === null ? "" : text);
   var out = [], buf = "";
   function flush() {
-    if (buf) { out.push({ type: "text", text: buf }); buf = ""; }
+    if (buf) {
+      out.push({ type: "text",
+        text: decodeRichEntities(buf) });
+      buf = "";
+    }
   }
   var i = 0;
   while (i < s.length) {
@@ -16801,16 +16905,20 @@ function richInlineTokens(text, allowLinks) {
     }
     if (allowLinks &&
         (m = rest.match(/^\\[!\\[([^\\]\\n]*)\\]\\(\\s*(?:<(https:\\/\\/[^<>\\s]+)>|(https:\\/\\/(?:[^\\s()]|\\([^()\\s]*\\))+?))(?:\\s+(?:\\"[^\\"\\n]*\\"|'[^'\\n]*'))?\\s*\\)\\]\\(\\s*(?:<([^<>\\s]+)>|((?:[^\\s()]|\\([^()\\s]*\\))+))(?:\\s+(?:\\"([^\\"\\n]*)\\"|'([^'\\n]*)'|\\(([^()\\n]*)\\)))?\\s*\\)/i))) {
-      var linkedSrc = safeRichHref(m[2] || m[3]);
-      var linkedHref = safeRichHref(m[4]) ||
-        safeRichHref(m[5]);
+      var linkedSrc = safeRichHref(
+        decodeRichEntities(m[2] || m[3]));
+      var linkedHref = safeRichHref(
+          decodeRichEntities(m[4])) ||
+        safeRichHref(decodeRichEntities(m[5]));
       if (linkedSrc && /^https:/i.test(linkedSrc) &&
           linkedHref) {
         flush();
         var linkedTok = { type: "linked-image",
           href: linkedHref, src: linkedSrc,
-          alt: m[1].trim().slice(0, 200) };
-        var linkedTitle = (m[6] || m[7] || m[8] || "")
+          alt: decodeRichEntities(m[1])
+            .trim().slice(0, 200) };
+        var linkedTitle = decodeRichEntities(
+          m[6] || m[7] || m[8] || "")
           .trim().slice(0, 200);
         if (linkedTitle) linkedTok.title = linkedTitle;
         out.push(linkedTok);
@@ -16819,22 +16927,27 @@ function richInlineTokens(text, allowLinks) {
     }
     if (allowLinks &&
         (m = rest.match(/^!\\[([^\\]\\n]*)\\]\\(\\s*(?:<(https:\\/\\/[^<>\\s]+)>|(https:\\/\\/(?:[^\\s()]|\\([^()\\s]*\\))+?))(?:\\s+(?:\\"[^\\"\\n]*\\"|'[^'\\n]*'))?\\s*\\)/i))) {
-      var imgHref = safeRichHref(m[2] || m[3]);
+      var imgHref = safeRichHref(
+        decodeRichEntities(m[2] || m[3]));
       if (imgHref && /^https:/i.test(imgHref)) {
         flush();
         out.push({ type: "image", href: imgHref,
-          alt: m[1].trim().slice(0, 200) });
+          alt: decodeRichEntities(m[1])
+            .trim().slice(0, 200) });
         i += m[0].length; continue;
       }
     }
     if (allowLinks &&
         (m = rest.match(/^\\[([^\\]\\n]+)\\]\\(\\s*(?:<([^<>\\s]+)>|((?:[^\\s()]|\\([^()\\s]*\\))+))(?:\\s+(?:"([^"\\n]*)"|'([^'\\n]*)'|\\(([^()\\n]*)\\)))?\\s*\\)/))) {
+      m[2] = decodeRichEntities(m[2]);
+      m[3] = decodeRichEntities(m[3]);
       var href = safeRichHref(m[2]) || safeRichHref(m[3]);
       if (href) {
         flush();
         var linkTok = { type: "link", href: href,
           children: richInlineTokens(m[1], false) };
-        var linkTitle = (m[4] || m[5] || m[6] || "")
+        var linkTitle = decodeRichEntities(
+          m[4] || m[5] || m[6] || "")
           .trim().slice(0, 200);
         if (linkTitle) linkTok.title = linkTitle;
         out.push(linkTok);
@@ -16843,7 +16956,8 @@ function richInlineTokens(text, allowLinks) {
     }
     if (allowLinks &&
         (m = rest.match(/^<((?:https?:\\/\\/)[^<>\\s]+)>/i))) {
-      var angle = safeRichHref(m[1]);
+      var angle = safeRichHref(
+        decodeRichEntities(m[1]));
       if (angle) {
         flush();
         out.push({ type: "link", href: angle,
@@ -16861,7 +16975,9 @@ function richInlineTokens(text, allowLinks) {
     if (allowLinks &&
         (m = rest.match(/^https?:\\/\\/[^\\s<>"']+/i))) {
       var url = m[0];
-      while (url && ".,;:!?".indexOf(url[url.length - 1]) !== -1) {
+      while (url && ".,;:!?".indexOf(url[url.length - 1]) !== -1 &&
+          !/&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);$/
+            .test(url)) {
         url = url.slice(0, -1);
       }
       while (url && url[url.length - 1] === ")" &&
@@ -16871,19 +16987,21 @@ function richInlineTokens(text, allowLinks) {
       while (url && "]}\\u201d".indexOf(url[url.length - 1]) !== -1) {
         url = url.slice(0, -1);
       }
-      var bare = safeRichHref(url);
+      var bare = safeRichHref(decodeRichEntities(url));
       if (bare) {
         flush();
         out.push({ type: "link", href: bare,
           children: [{ type: "text", text: bare }] });
-        i += bare.length; continue;
+        i += url.length; continue;
       }
     }
     if (allowLinks &&
         (i === 0 || !/[A-Za-z0-9._%+\\/@-]/.test(s[i - 1])) &&
         (m = rest.match(/^www\\.[A-Za-z0-9][A-Za-z0-9.-]*\\.[A-Za-z]{2,}(?::[0-9]{1,5})?(?:[/?#][^\\s<>"']*)?/i))) {
       var www = m[0];
-      while (www && ".,;:!?".indexOf(www[www.length - 1]) !== -1) {
+      while (www && ".,;:!?".indexOf(www[www.length - 1]) !== -1 &&
+          !/&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);$/
+            .test(www)) {
         www = www.slice(0, -1);
       }
       while (www && www[www.length - 1] === ")" &&
@@ -16893,11 +17011,13 @@ function richInlineTokens(text, allowLinks) {
       while (www && "]}\\u201d".indexOf(www[www.length - 1]) !== -1) {
         www = www.slice(0, -1);
       }
-      var wwwHref = safeRichHref("https://" + www);
+      var wwwHref = safeRichHref(
+        "https://" + decodeRichEntities(www));
       if (wwwHref) {
         flush();
         out.push({ type: "link", href: wwwHref,
-          children: [{ type: "text", text: www }] });
+          children: [{ type: "text",
+            text: decodeRichEntities(www) }] });
         i += www.length; continue;
       }
     }
