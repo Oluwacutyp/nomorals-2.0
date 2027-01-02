@@ -2576,14 +2576,18 @@ function readAloudSpeechText(raw) {
         : whole;
     });
   text = text.replace(
-    /<(tel|sms):(\+?[0-9](?:(?:[0-9().\-* \u00AD\u00A0\u034F\u0600-\u0605\u061C\u070F\u0890\u0891\u08E2\u115F\u1160\u1680\u17B4\u17B5\u180B-\u180F\u2000-\u200F\u2028\u2029\u202A-\u202E\u202F\u205F\u2060-\u2064\u2066-\u206F\u3000\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC01\uDC20-\uDC7F\uDD00-\uDDEF]|\uD82F[\uDCA0-\uDCA3]|\uD834[\uDD73-\uDD82]|\uD80D[\uDC30-\uDC38])|\n(?![ \t]*\n)){2,40})((?:;(?:ext=[0-9]{1,20}|phone-context=[^<>\s;]+))*)(?:\?[^\s<>]*)?>/gi,
-    function (whole, scheme, number, params) {
-      if (params &&
+    /<(tel|sms):(\+?[0-9](?:(?:[0-9().\-* \u00AD\u00A0\u034F\u0600-\u0605\u061C\u070F\u0890\u0891\u08E2\u115F\u1160\u1680\u17B4\u17B5\u180B-\u180F\u2000-\u200F\u2028\u2029\u202A-\u202E\u202F\u205F\u2060-\u2064\u2066-\u206F\u3000\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC01\uDC20-\uDC7F\uDD00-\uDDEF]|\uD82F[\uDCA0-\uDCA3]|\uD834[\uDD73-\uDD82]|\uD80D[\uDC30-\uDC38])|\n(?![ \t]*\n)){2,40})((?:[,;]+(?:[0-9*]|%23|#){1,20})*)((?:;(?:ext=[0-9]{1,20}|phone-context=[^<>\s;]+))*)(?:\?[^\s<>]*)?>/gi,
+    function (whole, scheme, number, postdial,
+        params) {
+      if ((postdial || params) &&
           scheme.toLowerCase() === "sms") return whole;
       var ext = /;ext=([0-9]{1,20})(?:;|$)/i
         .exec(params || "");
       return " " + number
         .replace(/[ \t]*\r?\n[ \t]*/g, " ") +
+        (postdial ? postdial.replace(/%23/gi, "#")
+          .replace(/,/g, " pause ")
+          .replace(/;/g, " wait ") : "") +
         (ext ? " extension " + ext[1] : "") + " ";
     });
   text = text.replace(
@@ -18904,23 +18908,31 @@ function safeRichHref(raw) {
       .replace(/%23/gi, "#")
       .replace(/#/g, "%23");
   }
-  /* A tel destination may carry its extension
-   * (;ext=89, RFC 3966) and phone-context; an sms
-   * destination carries a query instead. A
-   * non-numeric extension, a repeated parameter
-   * or a tel query refuses and stands literal. */
+  /* A tel destination may carry pause/wait
+   * post-dial groups (tel:+15551234567,89 dials,
+   * pauses, then sends the PIN; ;89 waits), its
+   * extension (;ext=89, RFC 3966) and
+   * phone-context; an sms destination carries a
+   * query instead. A # in a post-dial group
+   * percent-encodes so the dialer sees it whole,
+   * never as a fragment. An sms pause, a letter
+   * group, a trailing separator, a non-numeric
+   * extension, a repeated parameter or a tel
+   * query refuses and stands literal. */
   var phone = s.match(
-    /^(tel|sms):(\+?[0-9](?:[0-9().\-*]|%20|%09|%0A| ){2,40})((?:;(?:ext=[0-9]{1,20}|phone-context=(?:\+[0-9][0-9().\-]*|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)))*)(\?[A-Za-z0-9=&%+._~-]*)?$/i);
-  if (phone &&
+    /^(tel|sms):(\+?[0-9](?:[0-9().\-*]|%20|%09|%0A| ){2,40})((?:[,;]+(?:[0-9*]|%23|#){1,20})*)((?:;(?:ext=[0-9]{1,20}|phone-context=(?:\+[0-9][0-9().\-]*|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)))*)(\?[A-Za-z0-9=&%+._~-]*)?$/i);
+  if (phone && phone[3].length <= 62 &&
       (phone[1].toLowerCase() === "sms"
-        ? !phone[3] : !phone[4]) &&
-      (phone[3].match(/;ext=/gi) || []).length <= 1 &&
-      (phone[3].match(/;phone-context=/gi) || [])
+        ? !phone[3] && !phone[4] : !phone[5]) &&
+      (phone[4].match(/;ext=/gi) || []).length <= 1 &&
+      (phone[4].match(/;phone-context=/gi) || [])
         .length <= 1) {
     return phone[1].toLowerCase() + ":" +
       phone[2].replace(/%20|%09|%0A| /gi, "") +
-      phone[3].toLowerCase() +
-      (phone[4] || "");
+      phone[3].replace(/%23/gi, "#")
+        .replace(/#/g, "%23") +
+      phone[4].toLowerCase() +
+      (phone[5] || "");
   }
   /* A geo destination (RFC 5870) links like tel:
    * latitude/longitude in range, optional altitude,
