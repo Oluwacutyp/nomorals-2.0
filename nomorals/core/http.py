@@ -30,6 +30,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import zlib
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
@@ -58,6 +59,42 @@ __all__ = ["HttpClient", "HttpResponse", "HttpStream", "RequestError",
            "url_filename", "validate_public_url"]
 
 _log = get_logger(__name__)
+
+def _multipart_param(value: object, fallback: str,
+                     *, basename: bool = False) -> str:
+    """One quoted Content-Disposition parameter, injection-safe.
+
+    A quote, backslash or control (CRLF above all) in a field
+    name or filename would break out of the quoted parameter
+    and inject extra part headers or a whole extra form part,
+    so those dash; a filename is basename-only so a path never
+    rides through. Ordinary names, non-ASCII included, and the
+    extension survive untouched.
+    """
+    text = str(value or "")
+    if basename:
+        text = text.replace("\\", "/").rsplit("/", 1)[-1]
+        text = text.replace(":", "-")
+    text = re.sub(r'["\\\x00-\x1f\x7f]', "-", text).strip()
+    if not text.strip(".- "):
+        return fallback
+    return text
+
+
+_MIME_RE = re.compile(
+    r"^[A-Za-z0-9!#$&^_.+\-]+/[A-Za-z0-9!#$&^_.+\-]+"
+    r"(?:\s*;\s*[A-Za-z0-9!#$&^_.+\-]+="
+    r"(?:[A-Za-z0-9!#$&^_.+\-]+|\"[^\"\x00-\x1f\x7f]*\"))*$")
+
+
+def _multipart_mime(value: object, filename: str) -> str:
+    """A part Content-Type that cannot inject a header line."""
+    text = str(value or "").strip()
+    if _MIME_RE.match(text):
+        return text
+    return (mimetypes.guess_type(filename)[0]
+            or "application/octet-stream")
+
 
 DEFAULT_UA = "NoMoralsCore/0.1 (+https://github.com/Oluwacutyp/No-morals-ai)"
 #: No hard cap by default: 0 means unlimited. A caller may opt in to a
@@ -1197,20 +1234,24 @@ class HttpClient:
         has no usable extension — e.g. a ``.bin`` temp download — but
         the bytes are a known audio format: the API decides the type
         from the filename extension, not the MIME)."""
-        boundary = f"----nomorals{int(time.time() * 1000)}"
+        boundary = f"----nomorals{uuid.uuid4().hex}"
         chunks: list[bytes] = []
         for key, value in (fields or {}).items():
             chunks.append(
-                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n".encode()
+                f"--{boundary}\r\nContent-Disposition: form-data; "
+                f'name="{_multipart_param(key, "field")}"'
+                f"\r\n\r\n{value}\r\n".encode()
             )
         for entry in files or ():
             name, path, mime = entry[0], entry[1], entry[2]
             file_path = Path(path)
-            filename = entry[3] if len(entry) > 3 and entry[3] else file_path.name
-            guess = mime or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+            raw_name = entry[3] if len(entry) > 3 and entry[3] else file_path.name
+            filename = _multipart_param(raw_name, "file", basename=True)
+            guess = _multipart_mime(mime, filename)
             chunks.append(
                 (
-                    f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
+                    f"--{boundary}\r\nContent-Disposition: form-data; "
+                    f'name="{_multipart_param(name, "file")}"; '
                     f'filename="{filename}"\r\nContent-Type: {guess}\r\n\r\n'
                 ).encode()
             )

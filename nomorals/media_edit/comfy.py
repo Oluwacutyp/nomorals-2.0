@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import os
 import tempfile
 import threading
@@ -53,6 +54,20 @@ from .generate import (
 from .images import load_image
 
 _log = get_logger(__name__)
+
+
+def _multipart_param(value: object, fallback: str,
+                     *, basename: bool = False) -> str:
+    """One quoted Content-Disposition parameter, injection-safe:
+    quote/backslash/control dash, filename basename-only."""
+    text = str(value or "")
+    if basename:
+        text = text.replace("\\", "/").rsplit("/", 1)[-1]
+        text = text.replace(":", "-")
+    text = re.sub(r'["\\\x00-\x1f\x7f]', "-", text).strip()
+    if not text.strip(".- "):
+        return fallback
+    return text
 
 _WORKFLOWS_DIR = Path(__file__).with_name("workflows")
 
@@ -373,12 +388,15 @@ class ComfyUIBackend(GenerativeBackend):
         def _field(name: str, value: str) -> None:
             parts.append(f'--{boundary}\r\n'.encode())
             parts.append(
-                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode())
+                f"Content-Disposition: form-data; "
+                f'name="{_multipart_param(name, "field")}"'
+                f"\r\n\r\n".encode())
             parts.append(f'{value}\r\n'.encode())
         parts.append(f'--{boundary}\r\n'.encode())
         parts.append(
-            f'Content-Disposition: form-data; name="image"; '
-            f'filename="{filename}"\r\n'.encode())
+            f"Content-Disposition: form-data; name=\"image\"; "
+            f'filename="{_multipart_param(filename, "upload.png", basename=True)}"'
+            f"\r\n".encode())
         parts.append(b'Content-Type: image/png\r\n\r\n')
         parts.append(png)
         parts.append(b'\r\n')
