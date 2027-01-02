@@ -41,7 +41,8 @@ class TranscriptExportLogicTests(unittest.TestCase):
 
     def test_pure_logic_both_uis(self):
         script = """
-const blocks = JSON.parse(process.argv[1]);
+const blocks = JSON.parse(require("fs")
+  .readFileSync(0, "utf8"));
 const entries = [
   {id: "e-1", seq: 5, ts: 1767225600, role: "user",
    text: "Send the Lagos invoice", token: "SECRET-TOKEN",
@@ -114,7 +115,8 @@ console.log(JSON.stringify(out));
                          self._extract(web_mod._CONSOLE_PAGE,
                                        "transcript-export"))
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(blocks)],
+            ["node", "-e", script],
+            input=json.dumps(blocks),
             capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         results = json.loads(proc.stdout)

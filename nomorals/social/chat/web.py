@@ -916,8 +916,8 @@ syncCursor=parseInt(localStorage.getItem(CKEY)||"0",10)||0;}catch(e){}
 function cleanMedia(m){if(!m||typeof m!=="object"||typeof m.id!=="string"||
 !/^[A-Za-z0-9_-]{1,128}$/.test(m.id))return null;
 var d={id:m.id,kind:["image","audio","video","document"].indexOf(m.kind)>=0?m.kind:"document",
-name:String(m.name||"file").slice(0,200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),caption:String(m.caption||"").slice(0,2000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
-mime:String(m.mime||"").slice(0,100).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")};var cap=String(m.caption||"");
+name:(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.name||"file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),caption:(function(s){var c=s.slice(0,2000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.caption||"")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+mime:(function(s){var c=s.slice(0,100);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(100))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.mime||"")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")};var cap=String(m.caption||"");
 if(cap.length>2000||(cap.length===2000&&m.caption_truncated===true))
 d.caption_truncated=true;
 if(m.voice===true&&d.kind==="audio")d.voice=true;return d;}
@@ -952,7 +952,7 @@ function cleanQuote(raw) {
   if (role !== "you" && role !== "devon") return null;
   if (typeof raw.text !== "string") return null;
   var out = { id: raw.id, role: role,
-    text: raw.text.slice(0, 1000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
+    text:(function(s){var c=s.slice(0,1000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(1000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(raw.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
   if (raw.text.length > 1000 ||
       raw.text_truncated === true) {
     out.text_truncated = true;
@@ -981,7 +981,7 @@ function quoteLabel(quote, presenceRaw) {
   var deviceName = (q.device &&
       typeof deviceLabelFor === "function")
     ? deviceLabelFor(q.device, presenceRaw) : "";
-  var text = q.text.length > 140 ? q.text.slice(0, 140).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…" : q.text;
+  var text = q.text.length > 140 ?(function(s){var c=s.slice(0,140);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(140))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(q.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…" : q.text;
   return "Replying to " + who +
     (deviceName ? " (sent on " + deviceName + ")" : "") +
     ": " + text + (q.edited ? " (edited)" : "") +
@@ -1024,7 +1024,7 @@ function canReply(entry) {
 function cleanDraft(raw) {
   if (!raw || typeof raw !== "object") return null;
   var text = typeof raw.text === "string"
-    ? raw.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "";
+    ?(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(raw.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "";
   var quote = cleanQuote(raw.quote);
   var attach = typeof raw.attach === "number" &&
     isFinite(raw.attach)
@@ -1461,9 +1461,9 @@ function cleanSlashCommands(raw) {
     out.push({
       name: name,
       description: typeof item.description === "string"
-        ? item.description.slice(0, 160).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "",
+        ?(function(s){var c=s.slice(0,160);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(160))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(item.description).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "",
       usage: typeof item.usage === "string"
-        ? item.usage.slice(0, 140).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "",
+        ?(function(s){var c=s.slice(0,140);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(140))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(item.usage).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "",
       needs_args: item.needs_args === true
     });
   }
@@ -1938,8 +1938,8 @@ function copyAttachments(entry) {
       .indexOf(m.kind) >= 0 ? m.kind : "document";
     var cap = String(m.caption || "");
     var item = { kind: kind,
-      name: String(m.name || "file").slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
-      caption: cap.slice(0, 2000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
+      name:(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.name || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+      caption:(function(s){var c=s.slice(0,2000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(cap).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
     if (cap.length > 2000 ||
         (cap.length === 2000 &&
          m.caption_truncated === true)) {
@@ -1973,7 +1973,7 @@ function copyAttachments(entry) {
           " " + label) {
       text = text.slice(0, text.length - label.length - 1);
     }
-    out[0].caption = text.slice(0, 2000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+    out[0].caption =(function(s){var c=s.slice(0,2000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
     if (text.length > 2000) {
       out[0].caption_truncated = true;
     } else {
@@ -2011,7 +2011,7 @@ function copyEntryText(entry) {
   }
   var atts = copyAttachments(entry);
   var text = typeof entry.text === "string"
-    ? entry.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "";
+    ?(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(entry.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "";
   /* Local media entries may carry a synthetic
    * "caption [kind: name]" label as their text; the label is a
    * descriptor, not words, so strip it and keep the caption. */
@@ -2067,7 +2067,7 @@ function shareTextPlan(text, nav) {
   if (!shareSupported(nav)) return null;
   var words = typeof text === "string" ? text : "";
   if (!words.trim()) return null;
-  var plan = { text: words.slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
+  var plan = { text:(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(words).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
   if (typeof nav.canShare === "function") {
     try {
       if (!nav.canShare(plan)) return null;
@@ -2146,7 +2146,7 @@ function shareInPlan(search) {
     parts.push(part);
   });
   return {
-    text: parts.join(shareInSep()).slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+    text:(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(parts.join(shareInSep())).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
     clean: kept.length ? "?" + kept.join("&") : ""
   };
 }
@@ -2154,9 +2154,9 @@ function shareInMerge(existing, shared) {
   var have = typeof existing === "string" ? existing : "";
   var add = typeof shared === "string" ? shared : "";
   if (!add) return have;
-  if (!have.trim()) return add.slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  if (!have.trim()) return(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(add).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   if (have.indexOf(add) >= 0) return have;
-  return (have + shareInSep() + add).slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  return(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})((have + shareInSep() + add)).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
 }
 /* sharein:end */
 /* wakelock:start — pure wake-lock logic, node-tested
@@ -2232,7 +2232,7 @@ function installOutcomePlan(outcome) {
  * so one entry speaks as one chain, not one huge utterance
  * browsers truncate. */
 function readAloudSpeechText(raw) {
-  var text = String(raw || "").slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var text =(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(raw || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   text = typeof maskCodeFences === "function"
     ? maskCodeFences(text, " Code block skipped. ")
     : text.replace(/```[\\s\\S]*?(```|$)/g,
@@ -2458,8 +2458,7 @@ function dictationLabel(listening, supported) {
   return listening ? "Stop dictating" : "Dictate";
 }
 function dictationClean(text) {
-  return String(text || "").replace(/\s+/g, " ").trim()
-    .slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  return(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(text || "").replace(/\s+/g, " ").trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
 }
 function dictationResultText(results) {
   var finalText = "", interimText = "";
@@ -2622,7 +2621,7 @@ function scheduledCleanList(raw) {
         !isFinite(item.send_at) || item.send_at <= 0 ||
         item.send_at >= 4102444800) continue;
     var clean = { id: item.id,
-      text: item.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+      text:(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(item.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
       send_at: item.send_at };
     if (typeof item.device === "string" &&
         /^[A-Za-z0-9_-]{8,64}$/.test(item.device)) {
@@ -2631,7 +2630,7 @@ function scheduledCleanList(raw) {
     if (item.quote && typeof item.quote === "object" &&
         typeof item.quote.text === "string" &&
         item.quote.text.trim()) {
-      clean.quote_text = item.quote.text.slice(0, 2000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+      clean.quote_text =(function(s){var c=s.slice(0,2000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(item.quote.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
     }
     if (typeof item.created_ts === "number" &&
         isFinite(item.created_ts) &&
@@ -2660,7 +2659,7 @@ function scheduledCleanList(raw) {
 }
 function scheduledLabel(item, nowMs, presenceRaw) {
   var words = String(item.text || "").replace(/\s+/g, " ");
-  if (words.length > 80) words = words.slice(0, 80).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "...";
+  if (words.length > 80) words =(function(s){var c=s.slice(0,80);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(80))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(words).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "...";
   var deviceName = (typeof deviceLabelFor ===
       "function")
     ? deviceLabelFor(item.device, presenceRaw) : "";
@@ -2689,8 +2688,8 @@ function scheduledWhenBucket(sendAtMs, nowMs) {
 }
 function filterScheduled(items, query, when, nowMs,
     presenceRaw) {
-  var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var want = when;
   if (want !== "overdue" && want !== "today" &&
       want !== "tomorrow" && want !== "week" &&
@@ -4879,7 +4878,7 @@ function threadDeepLinkInvalidText() {
  * messages. */
 function searchDeepLinkCleanQuery(raw) {
   if (typeof raw !== "string") return "";
-  var q = raw.trim().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(raw.trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   for (var i = 0; i < q.length; i++) {
     var c = q.charCodeAt(i);
     if (c < 32 || c === 127) return "";
@@ -9370,7 +9369,7 @@ function cleanPin(raw) {
   if (role !== "you" && role !== "devon") return null;
   if (typeof raw.text !== "string") return null;
   var out = { id: raw.id, role: role,
-    text: raw.text.slice(0, 1000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
+    text:(function(s){var c=s.slice(0,1000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(1000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(raw.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
   if (raw.text.length > 1000 ||
       raw.text_truncated === true) {
     out.text_truncated = true;
@@ -9381,7 +9380,7 @@ function cleanPin(raw) {
   if (device) out.device = device;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
-    out.attachment_name = raw.attachment_name.slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+    out.attachment_name =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(raw.attachment_name).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   }
   if (["image", "audio", "video", "document", "voice",
       "file"].indexOf(raw.attachment_kind) >= 0) {
@@ -9451,7 +9450,7 @@ function pinLabel(pin, presenceRaw) {
   }
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.length > 140
-    ? p.text.slice(0, 140).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…" : p.text;
+    ?(function(s){var c=s.slice(0,140);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(140))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(p.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…" : p.text;
   var media = "";
   if (p.attachment_kind || p.attachment_name) {
     media = "[" + (p.attachment_kind
@@ -9494,8 +9493,8 @@ function pinHasMedia(pin) {
 }
 function filterPins(pins, floor, query, role, media,
     retainedIds, presenceRaw) {
-  var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var wantRole = role === "user" ? "you" : role;
   if (wantRole !== "you" && wantRole !== "devon") {
     wantRole = "all";
@@ -9643,7 +9642,7 @@ function cleanSavedItem(raw) {
   if (role !== "you" && role !== "devon") return null;
   if (typeof raw.text !== "string") return null;
   var out = { id: raw.id, role: role,
-    text: raw.text.slice(0, 1000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
+    text:(function(s){var c=s.slice(0,1000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(1000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(raw.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
   if (raw.text.length > 1000 ||
       raw.text_truncated === true) {
     out.text_truncated = true;
@@ -9654,7 +9653,7 @@ function cleanSavedItem(raw) {
   if (device) out.device = device;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
-    out.attachment_name = raw.attachment_name.slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+    out.attachment_name =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(raw.attachment_name).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   }
   if (["image", "audio", "video", "document", "voice",
       "file"].indexOf(raw.attachment_kind) >= 0) {
@@ -9724,7 +9723,7 @@ function savedLabel(item, presenceRaw) {
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.split(String.fromCharCode(10))
     .join(" ");
-  if (text.length > 140) text = text.slice(0, 140).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+  if (text.length > 140) text =(function(s){var c=s.slice(0,140);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(140))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
   var media = "";
   if (p.attachment_kind || p.attachment_name) {
     media = "[" + (p.attachment_kind
@@ -9772,8 +9771,8 @@ function savedHasMedia(item) {
 }
 function filterSaved(saved, floor, query, role, media,
     retainedIds, presenceRaw) {
-  var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var wantRole = role === "user" ? "you" : role;
   if (wantRole !== "you" && wantRole !== "devon") {
     wantRole = "all";
@@ -9928,7 +9927,7 @@ function cleanReminderItem(raw) {
   if (role !== "you" && role !== "devon") return null;
   if (typeof raw.text !== "string") return null;
   base.role = role;
-  base.text = raw.text.slice(0, 1000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  base.text =(function(s){var c=s.slice(0,1000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(1000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(raw.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   if (raw.text.length > 1000 ||
       raw.text_truncated === true) {
     base.text_truncated = true;
@@ -9936,7 +9935,7 @@ function cleanReminderItem(raw) {
   if (raw.edited === true) base.edited = true;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
-    base.attachment_name = raw.attachment_name.slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+    base.attachment_name =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(raw.attachment_name).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   }
   if (["image", "audio", "video", "document", "voice",
       "file"].indexOf(raw.attachment_kind) >= 0) {
@@ -10013,7 +10012,7 @@ function reminderLabel(item, nowMs, presenceRaw) {
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.split(String.fromCharCode(10))
     .join(" ");
-  if (text.length > 120) text = text.slice(0, 120).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+  if (text.length > 120) text =(function(s){var c=s.slice(0,120);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(120))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
   var media = "";
   if (p.attachment_kind || p.attachment_name) {
     media = "[" + (p.attachment_kind
@@ -10093,8 +10092,8 @@ function reminderHasMedia(item) {
 }
 function filterReminders(reminders, floor, query, role,
     media, retainedIds, presenceRaw) {
-  var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var wantRole = role === "user" ? "you" : role;
   if (wantRole !== "you" && wantRole !== "devon") {
     wantRole = "all";
@@ -10220,7 +10219,7 @@ function remindChooserTarget(entry) {
   var role = entry.role === "devon" ? "devon" : "user";
   var target = { id: entry.id, role: role,
     text: typeof entry.text === "string"
-      ? entry.text.slice(0, 1000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "" };
+      ?(function(s){var c=s.slice(0,1000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(1000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(entry.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "" };
   if (typeof entry.seq === "number" && entry.seq > 0 &&
       isFinite(entry.seq) &&
       entry.seq <= 9007199254740991)
@@ -10271,7 +10270,7 @@ function remindChooserLabel(target) {
   var text = (typeof target.text === "string"
     ? target.text : "")
     .split(String.fromCharCode(10)).join(" ").trim();
-  if (text.length > 120) text = text.slice(0, 120).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+  if (text.length > 120) text =(function(s){var c=s.slice(0,120);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(120))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
   if (!text) text = "(no text)";
   return "Remind me about this message: " + who + ": " +
     text + (target.edited ? " (edited)" : "");
@@ -10760,7 +10759,7 @@ function threadSnapshot(entry, relation, depth,
   }
   item.role = (role === "devon") ? "devon" : "you";
   item.text = (typeof entry.text === "string")
-    ? entry.text.slice(0, 1000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "";
+    ?(function(s){var c=s.slice(0,1000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(1000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(entry.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "";
   if ((typeof entry.text === "string" &&
        entry.text.length > 1000) ||
       entry.text_truncated === true) {
@@ -10777,7 +10776,7 @@ function threadSnapshot(entry, relation, depth,
     ? entry.attachments : [];
   if (atts.length && atts[0] &&
       typeof atts[0].name === "string" && atts[0].name) {
-    item.attachment_name = atts[0].name.slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+    item.attachment_name =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(atts[0].name).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   }
   return item;
 }
@@ -10923,7 +10922,7 @@ function threadLabel(item) {
   var who = item.role === "devon" ? "Devon" : "you";
   var text = (typeof item.text === "string" ? item.text : "")
     .split(String.fromCharCode(10)).join(" ");
-  if (text.length > 140) text = text.slice(0, 140).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+  if (text.length > 140) text =(function(s){var c=s.slice(0,140);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(140))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
   if (!text && item.attachment_name) {
     text = "[" + item.attachment_name + "]";
   }
@@ -10982,12 +10981,12 @@ function threadPreview(entry) {
     } else if (first) {
       var kind = ["image", "audio", "video", "document"]
         .indexOf(first.kind) >= 0 ? first.kind : "file";
-      var name = String(first.name || "file").slice(0, 80).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+      var name =(function(s){var c=s.slice(0,80);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(80))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(first.name || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
       text = "[" + kind + ": " + name + "]";
     }
   }
-  var flat = text.slice(0, 2000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2").replace(/\\s+/g, " ").trim();
-  return flat.length > 140 ? flat.slice(0, 140).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…" : flat;
+  var flat =(function(s){var c=s.slice(0,2000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2").replace(/\\s+/g, " ").trim();
+  return flat.length > 140 ?(function(s){var c=s.slice(0,140);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(140))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(flat).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…" : flat;
 }
 function threadWhen(entry, tz) {
   var p = stampParts(entry.ts, tz);
@@ -11004,8 +11003,8 @@ function buildThreadsPanel(entries, floor, query, tz,
     presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
-  var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var byId = Object.create(null), order = [];
   /* Clean before cap, newest first: junk,
    * duplicate or filtered rows must never evict
@@ -11288,19 +11287,19 @@ function reactionPreview(entry) {
     } else if (first) {
       var kind = ["image", "audio", "video", "document"]
         .indexOf(first.kind) >= 0 ? first.kind : "file";
-      var name = String(first.name || "file").slice(0, 80).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+      var name =(function(s){var c=s.slice(0,80);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(80))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(first.name || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
       text = "[" + kind + ": " + name + "]";
     }
   }
-  var flat = text.slice(0, 2000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2").replace(/\\s+/g, " ").trim();
-  return flat.length > 140 ? flat.slice(0, 140).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…" : flat;
+  var flat =(function(s){var c=s.slice(0,2000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2").replace(/\\s+/g, " ").trim();
+  return flat.length > 140 ?(function(s){var c=s.slice(0,140);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(140))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(flat).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…" : flat;
 }
 function buildReactionsPanel(entries, reactions, floor,
     query, tz, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
-  var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var byId = Object.create(null);
   (Array.isArray(entries) ? entries : []).forEach(function (e) {
     if (!e || typeof e !== "object") return;
@@ -11411,7 +11410,7 @@ function cleanOutboxItem(raw) {
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.client_id) ||
       !raw.payload || typeof raw.payload !== "object" ||
       typeof raw.payload.text !== "string") return null;
-  var payload = { text: raw.payload.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
+  var payload = { text:(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(raw.payload.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
   if (raw.payload.reply_to !== undefined &&
       raw.payload.reply_to !== "") {
     if (typeof raw.payload.reply_to !== "string" ||
@@ -11431,8 +11430,8 @@ function cleanOutboxItem(raw) {
         return null;
       }
       atts.push({
-        name: String(a.name || "file").slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
-        mime: String(a.mime || "").slice(0, 100).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+        name:(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(a.name || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+        mime:(function(s){var c=s.slice(0,100);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(100))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(a.mime || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
         data_b64: a.data_b64,
         voice: a.voice === true });
     }
@@ -11442,7 +11441,7 @@ function cleanOutboxItem(raw) {
       !payload.attachments) return null;
   var item = {
     client_id: raw.client_id,
-    label: String(raw.label || payload.text).slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+    label:(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(raw.label || payload.text)).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
     attempts: isFinite(raw.attempts)
       ? Math.max(0, Math.min(1000000000000000,
           Math.floor(raw.attempts) || 0)) : 0,
@@ -11562,8 +11561,8 @@ function cleanSendingFiles(raw) {
       if (out.length >= 10) return;
       if (!m || typeof m !== "object") return;
       out.push({
-        name: String(m.name || "file").slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
-        mime: String(m.mime || "").slice(0, 100).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+        name:(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.name || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+        mime:(function(s){var c=s.slice(0,100);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(100))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.mime || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
         voice: m.voice === true });
     });
   return out;
@@ -11749,7 +11748,7 @@ function flushCancelSettlePlan(cancelled, outcome) {
 function outboxPanelPreview(item) {
   var label = String(item.label || item.payload.text || "")
     .replace(/\s+/g, " ").trim();
-  if (label.length > 140) label = label.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+  if (label.length > 140) label =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(label).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
   return label || "[attachment]";
 }
 function buildOutboxPanel(rawItems, query, busy,
@@ -11765,7 +11764,7 @@ function buildOutboxPanel(rawItems, query, busy,
   queue.forEach(function (item, idx) {
     var atts = (item.payload.attachments || []).map(
       function (a) {
-        return { name: String(a.name || "file").slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+        return { name:(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(a.name || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
           voice: a.voice === true,
           kind: a.voice === true ? "voice"
             : String(a.mime || "").split("/")[0] || "file" };
@@ -11915,8 +11914,8 @@ function cleanSyncedOutboxItem(raw) {
       var a = raw.attachments[i];
       if (!a || typeof a !== "object") return null;
       atts.push({
-        name: String(a.name || "file").slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
-        mime: String(a.mime || "").slice(0, 100).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+        name:(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(a.name || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+        mime:(function(s){var c=s.slice(0,100);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(100))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(a.mime || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
         voice: a.voice === true });
     }
   }
@@ -12002,7 +12001,7 @@ function outboxMetadata(item, device) {
   var clean = cleanOutboxItem(item);
   if (!clean) return null;
   var meta = { client_id: clean.client_id,
-    preview: String(clean.label || "").slice(0, 500).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+    preview:(function(s){var c=s.slice(0,500);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(500))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(clean.label || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
     attempts: clean.attempts,
     queued_ts: clean.queued_ts || 0,
     reply: !!clean.payload.reply_to };
@@ -12169,7 +12168,7 @@ function buildUndeliveredPanel(rawEntries, query,
         "function")
       ? cleanSendingFiles(entry.lost_files) : [];
     var names = atts.map(function (m) {
-      return String((m && m.name) || "file").slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+      return(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String((m && m.name) || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
     }).concat(lostFiles.map(function (m) {
       return m.name;
     }));
@@ -12178,7 +12177,7 @@ function buildUndeliveredPanel(rawEntries, query,
     if (q && hay.indexOf(q) < 0) return;
     var preview = entry.text.replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+      preview =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(preview).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
     }
     var resendable = !!entry.text.trim() &&
       !atts.length && !lostFiles.length &&
@@ -12216,7 +12215,7 @@ function buildUndeliveredPanel(rawEntries, query,
     if (q && hay.indexOf(q) < 0) return;
     var preview = item.text.replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+      preview =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(preview).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
     }
     var resendable = !!item.text.trim() &&
       !(item.attachments || []).length &&
@@ -12297,8 +12296,8 @@ function cleanSyncedUndeliveredItem(raw) {
     for (var i = 0; i < raw.attachments.length; i++) {
       var a = raw.attachments[i];
       if (!a || typeof a !== "object") return null;
-      atts.push({ name: String(a.name || "file").slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
-        mime: String(a.mime || "").slice(0, 100).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+      atts.push({ name:(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(a.name || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+        mime:(function(s){var c=s.slice(0,100);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(100))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(a.mime || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
         voice: a.voice === true });
     }
   }
@@ -12374,7 +12373,7 @@ function undeliveredMetadata(entry, device) {
   var atts = Array.isArray(entry.attachments)
     ? entry.attachments : [];
   var meta = { client_id: entry.client_id,
-    text: entry.text.slice(0, UNDELIVERED_SYNC_MAX_TEXT).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+    text:(function(s){var c=s.slice(0,UNDELIVERED_SYNC_MAX_TEXT);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(UNDELIVERED_SYNC_MAX_TEXT))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(entry.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
     truncated: entry.text.length > UNDELIVERED_SYNC_MAX_TEXT,
     ts: (typeof entry.ts === "number" &&
       isFinite(entry.ts) && entry.ts > 0) ? entry.ts : 0,
@@ -12394,8 +12393,8 @@ function undeliveredMetadata(entry, device) {
         if (desc.length >= 10) return;
         if (!m || typeof m !== "object") return;
         desc.push({
-          name: String(m.name || "file").slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
-          mime: String(m.mime || "").slice(0, 100).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+          name:(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.name || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+          mime:(function(s){var c=s.slice(0,100);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(100))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.mime || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
           voice: m.voice === true });
       });
   }
@@ -12554,13 +12553,13 @@ function buildEditedPanel(rawEntries, query, filter,
       : (kind === "edited" && entry.media
         ? [entry.media] : []);
     var names = atts.map(function (m) {
-      return String((m && m.name) || "file").slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+      return(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String((m && m.name) || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
     });
     var preview = kind === "deleted"
       ? "This message was deleted."
       : entry.text.replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+      preview =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(preview).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
     }
     var deviceName =
         (typeof deviceLabelFor === "function")
@@ -12669,12 +12668,12 @@ function quotedPanelRow(entries, entry, idx, presenceRaw) {
     ? entry.attachments
     : (entry.media ? [entry.media] : []);
   var names = atts.map(function (m) {
-    return String((m && m.name) || "file").slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+    return(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String((m && m.name) || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   });
   var preview = String(entry.text || "")
     .replace(/\s+/g, " ").trim();
   if (preview.length > 140) {
-    preview = preview.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+    preview =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(preview).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
   }
   var quotePreview, quoteSender = "";
   if (quote.deleted === true) {
@@ -12688,7 +12687,7 @@ function quotedPanelRow(entries, entry, idx, presenceRaw) {
     quotePreview = quote.text.replace(/\s+/g, " ")
       .trim();
     if (quotePreview.length > 140) {
-      quotePreview = quotePreview.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+      quotePreview =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(quotePreview).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
     }
     if (quote.edited === true) {
       quotePreview += " (edited)";
@@ -12825,7 +12824,7 @@ function buildVoicePanel(rawEntries, floor, query,
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+      preview =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(preview).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
     }
     list.forEach(function (d) {
       if (d.kind !== "audio" || seen[d.id]) return;
@@ -13037,7 +13036,7 @@ function buildDocumentsPanel(rawEntries, floor, query,
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+      preview =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(preview).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
     }
     list.forEach(function (d) {
       if (d.kind !== "document" || seen[d.id]) return;
@@ -13168,7 +13167,7 @@ function buildImagesPanel(rawEntries, floor, query,
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+      preview =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(preview).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
     }
     list.forEach(function (d) {
       if (d.kind !== "image" || seen[d.id]) return;
@@ -13299,7 +13298,7 @@ function buildVideoPanel(rawEntries, floor, query,
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+      preview =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(preview).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
     }
     list.forEach(function (d) {
       if (d.kind !== "video" || seen[d.id]) return;
@@ -13470,7 +13469,7 @@ function buildAttachmentsOverview(rawEntries, floor,
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+      preview =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(preview).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
     }
     var carried = 0;
     list.forEach(function (d) {
@@ -13696,7 +13695,7 @@ function buildActivityOverview(rawEntries, floor, tz,
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+      preview =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(preview).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
     }
     var deviceName = (role === "you" &&
         typeof deviceLabelFor === "function")
@@ -13842,7 +13841,7 @@ function pendingPreview(text) {
   var words = String(text || "")
     .replace(/\s+/g, " ").trim();
   if (words.length > 140) {
-    words = words.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+    words =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(words).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
   }
   return words;
 }
@@ -13852,8 +13851,7 @@ function buildPendingOverview(scheduled, reminders,
     presenceRaw) {
   var now = (typeof nowMs === "number" &&
     isFinite(nowMs)) ? nowMs : Date.now();
-  var q = String(query || "").trim().toLowerCase()
-    .slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query || "").trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var kf = pendingKindFilter(kind);
   var list = Array.isArray(entries) ? entries : [];
   var retained = Object.create(null);
@@ -14113,7 +14111,7 @@ function marksPreview(text) {
   var words = String(text || "")
     .replace(/\s+/g, " ").trim();
   if (words.length > 140) {
-    words = words.slice(0, 139).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
+    words =(function(s){var c=s.slice(0,139);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(139))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(words).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") + "…";
   }
   return words;
 }
@@ -14141,8 +14139,7 @@ function buildMarksOverview(entries, saved, pins,
     reactions, floor, query, kind, tz, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
-  var q = String(query || "").trim().toLowerCase()
-    .slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query || "").trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var kf = marksKindFilter(kind);
   var list = Array.isArray(entries) ? entries : [];
   var retained = Object.create(null);
@@ -14362,8 +14359,7 @@ function buildConversationOverview(entries, floor,
     query, kind, tz, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
-  var q = String(query || "").trim().toLowerCase()
-    .slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query || "").trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var kf = conversationKindFilter(kind);
   var list = Array.isArray(entries) ? entries : [];
   var rows = [];
@@ -14540,8 +14536,7 @@ function buildContentOverview(entries, floor,
     query, kind, tz, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
-  var q = String(query || "").trim().toLowerCase()
-    .slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query || "").trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var kf = contentKindFilter(kind);
   var delivered = (Array.isArray(entries)
     ? entries : []).filter(function (e) {
@@ -14573,8 +14568,7 @@ function buildContentOverview(entries, floor,
         entryId: item.entryId || "",
         deviceName: item.deviceName || "",
         preview: codeItemLabel(item),
-        search: item.lang + " " +
-          String(item.code || "").slice(0, 2000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") +
+        search: item.lang + " " +(function(s){var c=s.slice(0,2000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(item.code || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") +
           " " + (item.deviceName || "") });
     });
   var gallery = buildMediaGallery(delivered, fl,
@@ -14775,8 +14769,7 @@ function homeDeviceBreakdown(part) {
 function buildHomeOverview(parts, query, scope) {
   var p = (parts && typeof parts === "object")
     ? parts : {};
-  var q = String(query || "").trim().toLowerCase()
-    .slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query || "").trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var sf = homeScopeFilter(scope);
   var pending = p.pending || {};
   var pc = pending.counts || {};
@@ -14792,7 +14785,7 @@ function buildHomeOverview(parts, query, scope) {
     ["scheduled", "reminder"].indexOf(
       pending.next.kind) >= 0 ? pending.next.kind : "";
   var nextWhen = nextKind
-    ? String(pending.next.when || "").slice(0, 80).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")
+    ?(function(s){var c=s.slice(0,80);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(80))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(pending.next.when || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")
       .split("").filter(function (ch) {
         var code = ch.charCodeAt(0);
         return code >= 32 && code !== 127;
@@ -15053,9 +15046,9 @@ function exportAttachment(raw) {
     .indexOf(raw.kind) >= 0 ? raw.kind : "document";
   var cap = String(raw.caption || "");
   var out = { id: raw.id, kind: kind,
-    name: String(raw.name || "file").slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
-    caption: cap.slice(0, 2000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
-    mime: String(raw.mime || "").slice(0, 100).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
+    name:(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(raw.name || "file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+    caption:(function(s){var c=s.slice(0,2000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(cap).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+    mime:(function(s){var c=s.slice(0,100);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(100))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(raw.mime || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
   /* A cut caption is named, never presented whole; a
    * claimed flag under the cap strips, exact cap with
    * the flag (persisted cut) keeps it. */
@@ -15088,7 +15081,7 @@ function repairEditedCaption(entry, list) {
         " " + label) {
     text = text.slice(0, text.length - label.length - 1);
   }
-  first.caption = text.slice(0, 2000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  first.caption =(function(s){var c=s.slice(0,2000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   if (text.length > 2000) {
     first.caption_truncated = true;
   } else {
@@ -15192,7 +15185,7 @@ function buildTranscriptExport(entries, pins, reactions, floor,
       return;
     }
     item.text = typeof e.text === "string"
-      ? e.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "";
+      ?(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(e.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "";
     if (e.edited === true) item.edited = true;
     if (e.text_truncated === true &&
         e.queued !== true &&
@@ -15276,8 +15269,8 @@ function buildTranscriptExport(entries, pins, reactions, floor,
   };
 }
 function exportInline(raw) {
-  return String(raw === undefined || raw === null ? "" : raw)
-    .replace(/[\\r\\n`]+/g, " ").slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  return(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(raw === undefined || raw === null ? "" : raw)
+    .replace(/[\\r\\n`]+/g, " ")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
 }
 function transcriptExportMarkdown(exp) {
   var lines = ["# Devon transcript export", ""];
@@ -15447,7 +15440,7 @@ function cleanImportEntry(raw, pinnedIds, savedIds) {
     item.text = "";
   } else {
     item.text = typeof raw.text === "string"
-      ? raw.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "";
+      ?(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(raw.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "";
     if (raw.edited === true) item.edited = true;
     if ((raw.text_truncated === true ||
         (typeof raw.text === "string" &&
@@ -15534,8 +15527,7 @@ function parseTranscriptImport(rawText) {
       "export (its kind is not devon-transcript-export).");
   }
   if (data.version !== 1 && data.version !== 2) {
-    return fail("Unsupported export version " +
-      String(data.version).slice(0, 20).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") +
+    return fail("Unsupported export version " +(function(s){var c=s.slice(0,20);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(data.version)).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") +
       " — this preview reads version 1 and 2 exports.");
   }
   if (!Array.isArray(data.entries)) {
@@ -15602,7 +15594,7 @@ function parseTranscriptImport(rawText) {
   }
   var exportedAt = (typeof data.exported_at === "string" &&
     /^\d{4}-\d{2}-\d{2}T/.test(data.exported_at))
-    ? data.exported_at.slice(0, 40).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "";
+    ?(function(s){var c=s.slice(0,40);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(40))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(data.exported_at).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") : "";
   return { ok: true, error: "", preview: {
     version: data.version, exported_at: exportedAt,
     entries: entries, pins: pins, saved: saved,
@@ -15673,7 +15665,7 @@ function importPreviewLabel(entry) {
   if (sentOn) marks.push("sent on " + sentOn);
   if (marks.length) head += " (" + marks.join(", ") + ")";
   if (entry.deleted) return head + ": (deleted message)";
-  var body = String(entry.text || "").slice(0, 500).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var body =(function(s){var c=s.slice(0,500);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(500))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(entry.text || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var names = (entry.attachments || []).map(function (a) {
     return "[" + a.kind + ": " + a.name + "]";
   }).join(" ");
@@ -15975,8 +15967,7 @@ function galleryItemLabel(item) {
  * list from a stale copy; forged roles are dropped; deleted
  * entries list nothing. */
 function extractEntryLinks(text) {
-  var s = String(text === undefined || text === null ? "" : text)
-    .slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var s =(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(text === undefined || text === null ? "" : text)).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   s = typeof maskCodeFences === "function"
     ? maskCodeFences(s, " ")
     : s.replace(/```[\\s\\S]*?(?:```|$)/g, " ");
@@ -16003,9 +15994,9 @@ function extractEntryLinks(text) {
     var safe = safeRichHref(decodeRichEntities(href));
     if (!safe || seen[safe]) return;
     seen[safe] = true;
-    var words = decodeRichEntities(label || "")
+    var words =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(decodeRichEntities(label || "")
       .replace(/\\s+/g, " ")
-      .trim().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+      .trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
     out.push({ href: safe, label: words || safe });
   }
   /* A linked image lists its destination under the alt
@@ -16048,9 +16039,8 @@ function extractEntryLinks(text) {
         if (!seen[mailHref]) {
           seen[mailHref] = true;
           out.push({ href: mailHref,
-            label: decodeRichEntities(words)
-              .replace(/\\s+/g, " ").trim()
-              .slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") ||
+            label:(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(decodeRichEntities(words)
+              .replace(/\\s+/g, " ").trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") ||
               mail[1] });
         }
       } else if (img) {
@@ -16123,8 +16113,8 @@ function buildLinksPanel(entries, floor, query, tz,
     presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
-  var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var items = [], total = 0;
   (Array.isArray(entries) ? entries : []).forEach(function (e) {
     if (!e || typeof e !== "object") return;
@@ -16635,8 +16625,7 @@ function copyFeedbackText(ok) {
  * a stale copy; forged roles are dropped; deleted entries
  * list nothing; empty blocks list nothing. */
 function extractEntryCode(text) {
-  var s = String(text === undefined || text === null ? "" : text)
-    .slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var s =(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(text === undefined || text === null ? "" : text)).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   s = typeof richPreBlocks === "function"
     ? richPreBlocks(s) : s;
   var out = [];
@@ -16647,7 +16636,7 @@ function extractEntryCode(text) {
     }
     parseCodeSegments(text).forEach(function (seg) {
       if (seg.type === "code") {
-        var code = String(seg.code || "").slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+        var code =(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(seg.code || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
         if (!code.trim()) return;
         out.push({ lang: codeBlockLabel(seg.lang),
           code: code });
@@ -16705,8 +16694,8 @@ function buildCodePanel(entries, floor, query, tz,
     presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
-  var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var q =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var items = [], total = 0;
   (Array.isArray(entries) ? entries : []).forEach(function (e) {
     if (!e || typeof e !== "object") return;
@@ -17107,7 +17096,7 @@ function richTexParts(tex) {
   return parts.length ? parts : [{ type: "text", text: "" }];
 }
 function richMathToken(tex) {
-  var clean = String(tex || "").trim().slice(0, 1000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  var clean =(function(s){var c=s.slice(0,1000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(1000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(tex || "").trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   var parts = richTexParts(clean);
   return { type: "math", tex: clean, parts: parts,
     text: parts.map(function (p) {
@@ -17183,8 +17172,7 @@ function richHtmlAttrs(raw) {
   return attrs;
 }
 function richHtmlCap(raw) {
-  return String(raw || "").trim()
-    .slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  return(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(raw || "").trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
 }
 function richHtmlImageToken(attrs) {
   var src = safeRichHref(attrs.src || "");
@@ -17352,11 +17340,11 @@ function richInlineTokens(text, allowLinks) {
       var linkedHref = safeRichHref(
           decodeRichEntities(m[4])) ||
         safeRichHref(decodeRichEntities(m[5]));
-      var linkedAlt = decodeRichEntities(m[1])
-        .trim().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
-      var linkedTitle = decodeRichEntities(
+      var linkedAlt =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(decodeRichEntities(m[1])
+        .trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+      var linkedTitle =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(decodeRichEntities(
         m[6] || m[7] || m[8] || "")
-        .trim().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+        .trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
       flush();
       if (linkedSrc && /^https:/i.test(linkedSrc) &&
           linkedHref) {
@@ -17392,11 +17380,11 @@ function richInlineTokens(text, allowLinks) {
         (m = rest.match(/^!\\[([^\\]\\n]*)\\]\\(\\s*(?:<([^<>\\s]+)>|((?:[^\\s()]|\\([^()\\s]*\\))+?))(?:\\s+(?:\\"([^\\"\\n]*)\\"|'([^'\\n]*)'|\\(([^()\\n]*)\\)))?\\s*\\)/i))) {
       var imgHref = safeRichHref(
         decodeRichEntities(m[2] || m[3]));
-      var imgAlt = decodeRichEntities(m[1])
-        .trim().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
-      var imgTitle = decodeRichEntities(
+      var imgAlt =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(decodeRichEntities(m[1])
+        .trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+      var imgTitle =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(decodeRichEntities(
         m[4] || m[5] || m[6] || "")
-        .trim().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+        .trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
       flush();
       if (imgHref && /^https:/i.test(imgHref)) {
         out.push({ type: "image", href: imgHref,
@@ -17429,9 +17417,9 @@ function richInlineTokens(text, allowLinks) {
         flush();
         var linkTok = { type: "link", href: href,
           children: richInlineTokens(m[1], false) };
-        var linkTitle = decodeRichEntities(
+        var linkTitle =(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(decodeRichEntities(
           m[4] || m[5] || m[6] || "")
-          .trim().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+          .trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
         if (linkTitle) linkTok.title = linkTitle;
         out.push(linkTok);
         i += m[0].length; continue;
@@ -17759,7 +17747,7 @@ function resolveRichRefs(text) {
     var key = norm(m[1]);
     if (!key || defs[key]) continue;
     defs[key] = { href: href,
-      title: (m[4] || m[5] || m[6] || "").trim().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
+      title:(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})((m[4] || m[5] || m[6] || "").trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
     defLine[i] = key;
   }
   if (!Object.keys(defs).length) return s;
@@ -17982,8 +17970,8 @@ function parseDetailsAt(lines, idx) {
     /<summary\\b[^>]*>([\\s\\S]*?)<\\/summary\\s*>/i);
   if (sm && !whole.slice(0, sm.index).trim() &&
       !/^\\s{0,3}`{3,}/m.test(whole.slice(0, sm.index))) {
-    summary = sm[1].replace(/<[^>]*>/g, "")
-      .replace(/\\s+/g, " ").trim().slice(0, 300).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") ||
+    summary =(function(s){var c=s.slice(0,300);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(300))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(sm[1].replace(/<[^>]*>/g, "")
+      .replace(/\\s+/g, " ").trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") ||
       "Details";
     whole = whole.slice(sm.index + sm[0].length);
   }
@@ -18975,7 +18963,7 @@ return b;}
  * Unsupported browsers say so on the button. */
 var readAloudState={btn:null,key:"",token:0,adopted:false};
 function readAloudKey(e,plan){return (e&&e.id?String(e.id):"")+
-"|"+(plan?plan.text.slice(0,200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"):"");}
+"|"+(plan?(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(plan.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"):"");}
 function resetListenButton(b){if(!b)return;
 b.textContent=readAloudButtonLabel(false,
 readAloudSupported(window));
@@ -19470,8 +19458,8 @@ refreshUnread(false);}
  * substring over message text, attachment captions and
  * attachment names — no regex, so a query is always literal. */
 function searchQuery(raw) {
-  return String(raw === undefined || raw === null ? "" : raw)
-    .trim().slice(0, 200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+  return(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(raw === undefined || raw === null ? "" : raw)
+    .trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
 }
 function entrySearchFields(entry, presenceRaw) {
   var fields = [];
@@ -20091,7 +20079,7 @@ if(typeof r.deleted_device==="string"&&
 /^[A-Za-z0-9_-]{8,64}$/.test(r.deleted_device))
 t.deleted_device=r.deleted_device;
 return t.id?t:null;}
-var e={role:r.role,text:r.text.slice(0,20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")},list=entryAttachmentList(r);
+var e={role:r.role,text:(function(s){var c=s.slice(0,20000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(r.text).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")},list=entryAttachmentList(r);
 if(r.role==="you"&&typeof r.sent_device==="string"&&
 /^[A-Za-z0-9_-]{8,64}$/.test(r.sent_device))
 e.sent_device=r.sent_device;
@@ -21874,7 +21862,7 @@ function srAnnouncePlan(state, entries) {
   if (fresh.length === 1) {
     var words = typeof fresh[0].text === "string" ?
       fresh[0].text.replace(/\s+/g, " ").trim() : "";
-    text = words ? "Devon: " + words.slice(0, 140).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") :
+    text = words ? "Devon: " +(function(s){var c=s.slice(0,140);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(140))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(words).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") :
       "Devon sent a message";
   } else if (fresh.length > 1) {
     text = fresh.length + " new messages from Devon";
@@ -22106,12 +22094,10 @@ function mediaNodeLabel(m,entry,presenceRaw){
       atts.length&&m.id&&atts[0]&&atts[0].id===m.id&&
       typeof entry.text==="string"){
     var text=entry.text;
-    var label="["+kind.toLowerCase()+": "+
-      String(m.name||"file").slice(0,200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")+"]";
+    var label="["+kind.toLowerCase()+": "+(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.name||"file")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")+"]";
     if(text===label)text="";
     caption=text;cut=text.length>2000;}
-  var base=caption.slice(0,2000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")||
-    String(m.name||"").slice(0,200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")||kind;
+  var base=(function(s){var c=s.slice(0,2000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(caption).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")||(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.name||"")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")||kind;
   if(cut&&caption)base+=" (first 2000 characters kept)";
   var origin=mediaOriginLabel(entry,presenceRaw);
   return origin?base+" \\u00b7 "+origin:base;}
@@ -22140,14 +22126,13 @@ function lightboxImages(entries,presenceRaw){
       if(idx===0&&e.edited===true&&role==="you"&&
           typeof e.text==="string"){
         var text=e.text;
-        var label="[image: "+
-          String(m.name||"image").slice(0,200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")+"]";
+        var label="[image: "+(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.name||"image")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")+"]";
         if(text===label)text="";
         caption=text;cut=text.length>2000;}
       var item={id:id,kind:"image",
-        name:String(m.name||"image").slice(0,200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
-        caption:caption.slice(0,2000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
-        mime:String(m.mime||"").slice(0,100).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+        name:(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.name||"image")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+        caption:(function(s){var c=s.slice(0,2000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(caption).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
+        mime:(function(s){var c=s.slice(0,100);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(100))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String(m.mime||"")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2"),
         role:role,deviceName:deviceName};
       if(cut&&caption)item.caption_truncated=true;
       out.push(item);});});
@@ -22158,7 +22143,7 @@ function lightboxStep(index,delta,count){
 function lightboxCaption(m){
   if(!m)return "";
   var cap=String(m.caption||"");
-  var base=cap.slice(0,2000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")||String(m.name||"")||"Image";
+  var base=(function(s){var c=s.slice(0,2000);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(cap).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2")||String(m.name||"")||"Image";
   if(cap&&(cap.length>2000||m.caption_truncated===true))
     base+=" (first 2000 characters kept)";
   if(m.role!=="you"&&m.role!=="devon")return base;
@@ -22174,9 +22159,9 @@ function lightboxCaption(m){
     (m.role==="you"?"You":"Devon")+
     (sentName?" (sent on "+sentName+")":"");}
 function lightboxDownloadName(m){
-  var name=String((m&&m.name)||"image")
+  var name=(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(String((m&&m.name)||"image")
     .replace(/[\\\\/\\u0000-\\u001f\\u007f]+/g,"-")
-    .replace(/^\\.+$/,"image").slice(0,200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
+    .replace(/^\\.+$/,"image")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
   return name||"image";}
 function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
   var items=Array.isArray(list)?list:[];
@@ -24467,8 +24452,7 @@ importPreviewSummaryLine(importPreview);
 var q=document.getElementById("importsearch").value;
 var hits=searchImportPreview(importPreview,q);
 var list=document.getElementById("importlist");
-list.textContent="";
-hits.slice(0,200).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2").forEach(function(i){
+list.textContent="";(function(s){var c=s.slice(0,200);return /^[\\p{M}\\u200D\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))?c.replace(/(?:[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*(?:\\u200D[^\\p{M}\\s][\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]?\\p{M}*)*)$/u,""):c})(hits).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2").forEach(function(i){
 var row=document.createElement("div");
 row.textContent=importPreviewLabel(importPreview.entries[i]);
 list.appendChild(row);});
@@ -26940,9 +26924,35 @@ def _grapheme_cap(text: str, cap: int) -> str:
     family must never store the broken half:
     no dangling zero-width joiner and no lone
     regional indicator survives the cut; a
-    whole cluster inside the cap stands.
+    whole cluster inside the cap stands. A
+    cap landing just before a modifier,
+    combining mark, variation selector or
+    ZWJ drops the trailing cluster whole
+    rather than storing the altered base.
     Mirrors the UIs' cap guards."""
     out = text[:cap]
+    if len(text) > cap:
+        nxt = text[cap]
+        if nxt == "\u200d" or \
+                "\U0001f3fb" <= nxt <= "\U0001f3ff" or \
+                "\U000e0020" <= nxt <= "\U000e007f" or \
+                unicodedata.category(nxt).startswith("M"):
+            while out:
+                while out and (
+                        unicodedata.category(out[-1])
+                        .startswith("M") or
+                        "\U0001f3fb" <= out[-1]
+                        <= "\U0001f3ff" or
+                        "\U000e0020" <= out[-1]
+                        <= "\U000e007f"):
+                    out = out[:-1]
+                if not out or out[-1].isspace():
+                    break
+                out = out[:-1]
+                if out.endswith("\u200d"):
+                    out = out[:-1]
+                    continue
+                break
     while True:
         stripped = out.rstrip("\u200d")
         count = 0
@@ -27942,12 +27952,12 @@ def _command_suggestions(query: str, limit: int = 8) -> dict[str, Any]:
         description = " ".join(
             str(detail.get("what") or "").split())
         if len(description) > 140:
-            description = description[:139].rstrip() + "…"
+            description = _grapheme_cap(description, 139).rstrip() + "…"
         usage = " ".join(str(detail.get("usage") or "").split())
         commands.append({
             "name": name,
             "description": description,
-            "usage": usage[:120],
+            "usage": _grapheme_cap(usage, 120),
             "needs_args": CONTROL_COMMANDS[name][0] > 0,
         })
     return {"commands": commands, "total": len(matches),
@@ -28096,7 +28106,7 @@ def _clean_quote(raw: Any) -> dict[str, Any] | None:
     if not isinstance(text, str):
         return None
     out = {"id": quote_id, "role": role,
-           "text": text[:_QUOTE_MAX_TEXT]}
+           "text": _grapheme_cap(text, _QUOTE_MAX_TEXT)}
     # Snapshot-truncation honesty: derived from actual
     # length; a server flag at exactly the cap survives
     # persisted reload (import re-resolves quotes, so a
@@ -28126,7 +28136,7 @@ def _quote_snapshot(entry: dict[str, Any]) -> dict[str, Any]:
     full = str(entry.get("text") or "")
     out = {"id": str(entry.get("id") or ""),
            "role": str(entry.get("role") or ""),
-           "text": full[:_QUOTE_MAX_TEXT]}
+           "text": _grapheme_cap(full, _QUOTE_MAX_TEXT)}
     if len(full) > _QUOTE_MAX_TEXT or \
             entry.get("text_truncated") is True:
         # Never present the first bound as the whole
@@ -28278,7 +28288,7 @@ def _clean_transcript_entry(
             tombstone["deleted_device"] = deleted_device
         return tombstone
     entry: dict[str, Any] = {
-        "role": role, "text": text[:_TRANSCRIPT_MAX_TEXT]}
+        "role": role, "text": _grapheme_cap(text, _TRANSCRIPT_MAX_TEXT)}
     # Truncation honesty: derived from the actual length on
     # import; a claimed flag at/under the cap only survives
     # from this adapter's own persisted store, so a browser
@@ -31922,7 +31932,7 @@ class WebAdapter(ChatAdapter):
                 quote_cleaned = True
             item: dict[str, Any] = {
                 "id": sched_id,
-                "text": text[:_TRANSCRIPT_MAX_TEXT],
+                "text": _grapheme_cap(text, _TRANSCRIPT_MAX_TEXT),
                 "send_at": send_at, "created_ts": created}
             quote = self._pending_quote_locked(
                 raw_item.get("quote"))
@@ -32040,7 +32050,7 @@ class WebAdapter(ChatAdapter):
                              "scheduled"}
             item: dict[str, Any] = {
                 "id": "sched-" + secrets.token_hex(8),
-                "text": text[:_TRANSCRIPT_MAX_TEXT],
+                "text": _grapheme_cap(text, _TRANSCRIPT_MAX_TEXT),
                 "send_at": float(send_at),
                 "created_ts": now}
             if clean_quote is not None:
@@ -32981,7 +32991,7 @@ class WebAdapter(ChatAdapter):
                 "id": candidate,
                 "seq": self._transcript_seq,
                 "role": role,
-                "text": full_text[:_TRANSCRIPT_MAX_TEXT],
+                "text": _grapheme_cap(full_text, _TRANSCRIPT_MAX_TEXT),
                 "ts": time.time(),
             }
             if len(full_text) > _TRANSCRIPT_MAX_TEXT:

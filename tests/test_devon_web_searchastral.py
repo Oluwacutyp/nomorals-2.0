@@ -140,9 +140,12 @@ console.log(JSON.stringify(out));
                  '.toLowerCase().slice(0, 200);')
         for source in (JS, CONSOLE):
             self.assertFalse(shape in source)
+            # capmodifier: query caps ride the
+            # cluster-drop IIFE, guard replaces
+            # still chained after it.
             self.assertEqual(
                 source.count(
-                    '.toLowerCase().slice(0, 200)'
+                    '.toLowerCase())'
                     '.replace(/[\\uD800-\\uDBFF'
                     '\\u200D]+$/, "")'
                     '.replace(/(^|[^\\uDDE6-\\uDDFF])'
@@ -150,7 +153,7 @@ console.log(JSON.stringify(out));
                     '\\uD83C[\\uDDE6-\\uDDFF])*)'
                     '\\uD83C[\\uDDE6-\\uDDFF]$/'
                     ', "$1$2");'),
-                8)
+                13)
 
 
 if __name__ == "__main__":

@@ -101,7 +101,7 @@ console.log(JSON.stringify(out));
 
     def test_no_unguarded_string_cap_remains(self):
         pattern = re.compile(
-            r"slice\(0, ?(%s)\)(?!\.replace)"
+            r"slice\(0, ?(%s)\)(?!\.replace|;return)"
             % "|".join(str(c)
                        for c in STRING_CAPS))
         for source in (JS, CONSOLE):
