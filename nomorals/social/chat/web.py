@@ -1889,12 +1889,17 @@ function copyAttachments(entry) {
    * never suppresses honest media. */
   function collect(raw) {
   raw.forEach(function (m) {
-    if (out.length >= 10) return;
     if (!m || typeof m !== "object") return;
+    var dupAt = -1;
     if (typeof m.id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(m.id)) {
-      if (seen[m.id]) return;
-      seen[m.id] = true;
+      /* Later duplicate wins in place, read
+       * past the cap: a stale descriptor must
+       * never block the honest name/caption
+       * under the same id. */
+      if (seen[m.id] !== undefined)
+        dupAt = seen[m.id];
+      else seen[m.id] = out.length;
     }
     var kind = ["image", "audio", "video", "document"]
       .indexOf(m.kind) >= 0 ? m.kind : "document";
@@ -1907,7 +1912,8 @@ function copyAttachments(entry) {
          m.caption_truncated === true)) {
       item.caption_truncated = true;
     }
-    out.push(item);
+    if (dupAt >= 0) out[dupAt] = item;
+    else out.push(item);
   });
   }
   if (entry && Array.isArray(entry.attachments)) {
@@ -1919,6 +1925,7 @@ function copyAttachments(entry) {
   /* An edited owner entry's first caption mirrors its
    * edited words; a stale descriptor caption must not
    * resurrect edited-out words as copyable text. */
+  out = out.slice(0, 10);
   var role = entry && entry.role === "user"
     ? "you" : entry && entry.role;
   if (entry && entry.edited === true && role === "you" &&
@@ -14680,12 +14687,19 @@ function entryAttachmentList(entry) {
   (entry && Array.isArray(entry.attachments)
     ? entry.attachments : [])
     .forEach(function (m) {
-      if (list.length >= 10) return;
       var d = exportAttachment(m);
-      if (d && !seen[d.id]) {
-        seen[d.id] = true; list.push(d);
+      if (!d) return;
+      /* Later duplicate wins in place, read
+       * past the cap: a stale descriptor must
+       * never block the honest name/caption/
+       * kind under the same id. */
+      if (seen[d.id] !== undefined) {
+        list[seen[d.id]] = d;
+      } else {
+        seen[d.id] = list.length; list.push(d);
       }
     });
+  list = list.slice(0, 10);
   if (!list.length && entry) {
     var single = exportAttachment(entry.media);
     if (single) list = [single];
@@ -26144,16 +26158,22 @@ def _clean_media_list(raw: Any) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
     out: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    seen: dict[str, int] = {}
     # Clean and dedupe the whole list before the
     # cap: junk or duplicate rows must never fill
     # the ten and evict the honest descriptor.
+    # A later duplicate wins in place: a stale
+    # descriptor must never block the honest
+    # name/caption/kind under the same id.
     for item in raw:
         descriptor = _clean_media_descriptor(item)
-        if descriptor is None or descriptor["id"] in seen:
+        if descriptor is None:
             continue
-        seen.add(descriptor["id"])
-        out.append(descriptor)
+        if descriptor["id"] in seen:
+            out[seen[descriptor["id"]]] = descriptor
+        else:
+            seen[descriptor["id"]] = len(out)
+            out.append(descriptor)
     return out[:_MAX_ATTACHMENTS or 10]
 
 
