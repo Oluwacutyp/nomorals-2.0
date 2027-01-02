@@ -463,3 +463,47 @@ def test_timeline_filters_by_sender_and_chat(store, tmp_path):
     assert "three" in out and "two" in out and "one" not in out
     out = control_mediavault("from Nobody", store=store)
     assert "Nobody" in out and "empty" in out.lower()
+
+
+def test_pin_highlights_and_thread_context(store, tmp_path):
+    a = store.record(kind="voice", chat_key="tg:1", sender="Ada",
+                     caption="before", file_path=_file(tmp_path, "a.ogg", b"a"))
+    store.clock[0] += 60
+    b = store.record(kind="photo", chat_key="tg:1", sender="Ada",
+                     caption="the one", file_path=_file(tmp_path, "b.jpg", b"b"))
+    store.clock[0] += 60
+    c = store.record(kind="voice", chat_key="tg:2", sender="Bo",
+                     caption="elsewhere", file_path=_file(tmp_path, "c.ogg", b"c"))
+    store.clock[0] += 60
+    d = store.record(kind="video", chat_key="tg:1", sender="owner",
+                     sender_is_owner=True, caption="after",
+                     file_path=_file(tmp_path, "d.mp4", b"d"))
+    pinned = store.set_pinned(b["id"], True)
+    assert pinned["pinned"] == 1
+    assert [r["id"] for r in store.highlights()] == [b["id"]]
+    out = control_mediavault("highlights", store=store)
+    assert "the one" in out and "📌" in out
+    assert "pinned" in control_mediavault(f"pin {a['id']}", store=store)
+    assert {r["id"] for r in store.highlights()} == {a["id"], b["id"]}
+    assert "unpinned" in control_mediavault(f"unpin {a['id']}", store=store)
+    thread = store.thread(b["id"])
+    assert [r["id"] for r in thread] == [a["id"], b["id"], d["id"]]
+    out = control_mediavault(f"thread {b['id']}", store=store)
+    assert "before" in out and "after" in out and "elsewhere" not in out
+    assert c["id"] not in out
+    store.forget(b["id"], by="sender")
+    with pytest.raises(VaultRefused):
+        store.set_pinned(b["id"], True)
+    assert store.highlights() == []
+    assert "tombstone" in control_mediavault(f"thread {b['id']}", store=store)
+
+
+def test_highlights_reel_groups_by_sender(store, tmp_path):
+    for i, sender in enumerate(("Ada", "Ada", "Bo")):
+        e = store.record(kind="voice", chat_key="tg:1", sender=sender,
+                         caption=f"clip{i}",
+                         file_path=_file(tmp_path, f"{i}.ogg", bytes([i])))
+        store.set_pinned(e["id"], True)
+    out = control_mediavault("reel", store=store)
+    assert "Ada" in out and "Bo" in out and "clip0" in out
+    assert "/mediavault resend" in out

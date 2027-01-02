@@ -86,7 +86,8 @@ _DDL = """CREATE TABLE IF NOT EXISTS mediavault (
     caption TEXT, transcript TEXT, vault_path TEXT, sha256 TEXT,
     size INTEGER, duration_s REAL, source_ref TEXT,
     consent TEXT, state TEXT, tombstone_reason TEXT,
-    created_at REAL, expires_at REAL, deleted_at REAL)"""
+    created_at REAL, expires_at REAL, deleted_at REAL,
+    pinned INTEGER DEFAULT 0)"""
 
 
 class VaultRefused(Exception):
@@ -129,6 +130,12 @@ class MediaVaultStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS mediavault_ref "
                 "ON mediavault(source_ref)")
+            cols = {r[1] for r in conn.execute(
+                "PRAGMA table_info(mediavault)")}
+            if "pinned" not in cols:  # pre-highlights vaults
+                conn.execute(
+                    "ALTER TABLE mediavault ADD COLUMN "
+                    "pinned INTEGER DEFAULT 0")
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path)
@@ -202,12 +209,13 @@ class MediaVaultStore:
             expires_at=expires, deleted_at=0.0)
 
     def _insert(self, entry_id: str = "", **fields: Any) -> dict:
-        entry = {"id": entry_id or uuid.uuid4().hex[:10], **fields}
+        entry = {"id": entry_id or uuid.uuid4().hex[:10],
+                 "pinned": 0, **fields}
         cols = ("id", "kind", "chat_key", "sender", "caption",
                 "transcript", "vault_path", "sha256", "size",
                 "duration_s", "source_ref", "consent", "state",
                 "tombstone_reason", "created_at", "expires_at",
-                "deleted_at")
+                "deleted_at", "pinned")
         with self._conn() as conn:
             conn.execute(
                 f"INSERT INTO mediavault ({','.join(cols)}) "
@@ -299,6 +307,54 @@ class MediaVaultStore:
                 "bytes": sum(r["b"] for r in live),
                 "live": sum(r["n"] for r in live),
                 "tombstones": tombs, "pending_consent": pending}
+
+    # ── highlights + context threads ────────────────────────────
+
+    def set_pinned(self, entry_id: str, pinned: bool) -> dict:
+        entry = self.get(entry_id)
+        if entry is None:
+            raise VaultRefused(f"no vault entry {entry_id}")
+        if entry["state"] != "live":
+            raise VaultRefused(
+                "that entry is a tombstone — a highlight cannot "
+                "resurrect it")
+        with self._conn() as conn:
+            conn.execute("UPDATE mediavault SET pinned=? "
+                         "WHERE id=?",
+                         (1 if pinned else 0, entry["id"]))
+        return self.get(entry["id"])
+
+    def highlights(self, limit: int = 30) -> list[dict]:
+        self.sweep()
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM mediavault WHERE state='live' "
+                "AND pinned=1 ORDER BY created_at DESC, "
+                "rowid DESC LIMIT ?",
+                (max(1, int(limit)),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def thread(self, entry_id: str, *,
+               window_s: float = 3600.0,
+               limit: int = 30) -> list[dict]:
+        """Context thread: live media from the same chat around
+        the anchor entry, chronological — what surrounded it."""
+        anchor = self.get(entry_id)
+        if anchor is None or anchor["state"] != "live":
+            return []
+        if not anchor["chat_key"]:
+            return [anchor]
+        self.sweep()
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM mediavault WHERE state='live' "
+                "AND chat_key=? AND created_at BETWEEN ? AND ? "
+                "ORDER BY created_at ASC, rowid ASC LIMIT ?",
+                (anchor["chat_key"],
+                 anchor["created_at"] - abs(window_s),
+                 anchor["created_at"] + abs(window_s),
+                 max(1, int(limit)))).fetchall()
+        return [dict(r) for r in rows]
 
     # ── laws in motion ──────────────────────────────────────────
 
@@ -717,7 +773,8 @@ def _line(entry: dict) -> str:
     consent = {"pending": " · consent pending",
                "declined": " · consent declined"}.get(
                    entry["consent"], "")
-    return (f"{icon} [{entry['id']}] {entry['kind']} · {who} · "
+    pin = "📌 " if entry.get("pinned") else ""
+    return (f"{pin}{icon} [{entry['id']}] {entry['kind']} · {who} · "
             f"{_stamp(entry['created_at'])}{consent}"
             + (f"\n   {what}" if what else ""))
 
@@ -727,6 +784,10 @@ def _buttons(entry: dict) -> list[str]:
         f"• Resend this {entry['kind']}: "
         f"`/mediavault resend {entry['id']}`",
         f"• Forget it: `/mediavault forget {entry['id']}`",
+        (f"• Unpin highlight: `/mediavault unpin {entry['id']}`"
+         if entry.get("pinned") else
+         f"• Pin as highlight: `/mediavault pin {entry['id']}`"),
+        f"• Context around it: `/mediavault thread {entry['id']}`",
     ]
 
 
@@ -744,6 +805,10 @@ def _usage() -> str:
         "• Voice notes only: `/mediavault voices`\n"
         "• Search captions/transcripts: `/mediavault search price`\n"
         "• Vault a file: `/mediavault add <path> [caption]`\n"
+        "• Highlights reel: `/mediavault highlights` · "
+        "`/mediavault reel`\n"
+        "• Pin / context: `/mediavault pin <id>` · "
+        "`/mediavault thread <id>`\n"
         "• Pending consent: `/mediavault consent`\n"
         "• Vault stats: `/mediavault stats`\n"
         "Inbound media vaults itself at arrival "
@@ -901,6 +966,58 @@ def control_mediavault(tail: str = "", context: Any = None, *,
                         "marked sent.")
             return (f"📤 sent [{entry['id']}] {entry['kind']} "
                     "back into this chat.")
+        if verb in ("pin", "unpin"):
+            if not rest:
+                return f"usage: /mediavault {verb} <id>"
+            entry = s.set_pinned(rest.split()[0], verb == "pin")
+            return (f"📌 [{entry['id']}] "
+                    + ("pinned to highlights." if verb == "pin"
+                       else "unpinned from highlights.")
+                    + "\n" + _line(entry)
+                    + "\n• See the reel: `/mediavault reel`")
+        if verb in ("highlights", "reel"):
+            rows = s.highlights()
+            if not rows:
+                return ("📌 no highlights yet — pin the media "
+                        "worth keeping:\n"
+                        "• Timeline: `/mediavault timeline`\n"
+                        "• Pin one: `/mediavault pin <id>`")
+            if verb == "highlights":
+                lines = [f"📌 MediaVault highlights "
+                         f"({len(rows)} pinned)", ""]
+                lines += [_line(r) for r in rows]
+                lines += ["", *_buttons(rows[0])]
+                return "\n".join(lines)
+            lines = [f"🎞️ MediaVault reel — {len(rows)} "
+                     "highlight(s), by sender", ""]
+            seen: dict[str, list[dict]] = {}
+            for row in rows:
+                seen.setdefault(row["sender"] or "unknown sender",
+                                []).append(row)
+            for sender, group in seen.items():
+                lines.append(f"— {sender} ({len(group)})")
+                lines += [_line(r) for r in group]
+            lines += ["", *_buttons(rows[0])]
+            return "\n".join(lines)
+        if verb == "thread":
+            if not rest:
+                return "usage: /mediavault thread <id>"
+            entry = s.get(rest.split()[0])
+            if entry is None:
+                return f"no vault entry {rest!r}"
+            if entry["state"] != "live":
+                return (f"🪦 [{entry['id']}] is a tombstone "
+                        f"({entry['tombstone_reason']}) — its "
+                        "thread stays gone with it.")
+            rows = s.thread(entry["id"])
+            lines = [f"🧵 context thread around [{entry['id']}] "
+                     f"in {entry['chat_key'] or 'this chat'} "
+                     f"({len(rows)} item(s), oldest first)", ""]
+            for row in rows:
+                mark = "▶ " if row["id"] == entry["id"] else ""
+                lines.append(mark + _line(row))
+            lines += ["", *_buttons(entry)]
+            return "\n".join(lines)
         if verb == "sweep":
             n = s.sweep()
             return (f"swept {n} expired entr"
