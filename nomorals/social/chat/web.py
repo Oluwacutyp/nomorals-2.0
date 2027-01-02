@@ -24255,6 +24255,21 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         adapter.chat.key, session_id)
                 self._send_json(200, duplicate)
                 return
+            refusal = adapter.send_id_refusal(client_id)
+            if refusal is not None:
+                self._send_json(409, {
+                    "ok": False, "code": refusal,
+                    "error": (
+                        "that failed message was already "
+                        "dismissed or resent on another "
+                        "device \u2014 it was not sent"
+                        if refusal == "undelivered_resolved"
+                        else
+                        "that send id names a pending "
+                        "scheduled message or reminder "
+                        "\u2014 it was not sent; resend "
+                        "with a fresh id")})
+                return
         else:
             client_id = ""
         # Epoch at intake: a clear-everywhere landing while
@@ -24405,6 +24420,22 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         adapter.note_session(
                             adapter.chat.key, session_id)
                     self._send_json(200, duplicate)
+                elif claim_kind == "reserved":
+                    self._send_json(409, {
+                        "ok": False,
+                        "code": duplicate,
+                        "error": (
+                            "that failed message was "
+                            "already dismissed or resent "
+                            "on another device \u2014 it "
+                            "was not sent"
+                            if duplicate ==
+                            "undelivered_resolved" else
+                            "that send id names a pending "
+                            "scheduled message or "
+                            "reminder \u2014 it was not "
+                            "sent; resend with a fresh "
+                            "id")})
                 else:
                     self._send_json(409, {
                         "ok": False,
@@ -26013,9 +26044,39 @@ class WebAdapter(ChatAdapter):
         finally:
             self._delivery_local.epoch = previous
 
+    def _send_id_refusal_locked(
+            self, client_id: str) -> str | None:
+        """Why this client_id may not claim a send, or None.
+
+        A pending scheduled send's id and a pending
+        reminder's id double as their exactly-once delivered
+        client_id: an intake send claiming one squats that
+        identity, and the fire tick then dedupes the
+        scheduled words / reminder away silently. A resolved
+        undelivered tombstone means the failed send was
+        dismissed or resent on another device; a stale
+        resend under the original id must not deliver it,
+        exactly as an outbox-cancel tombstone wins. Lock
+        held.
+        """
+        if any(item["id"] == client_id
+               for item in self._scheduled) or any(
+                record.get("reminder_id") == client_id
+                for record in self._reminders):
+            return "send_id_reserved"
+        if client_id in self._undelivered_resolved:
+            return "undelivered_resolved"
+        return None
+
+    def send_id_refusal(
+            self, client_id: str) -> str | None:
+        """Intake refusal code for a claimed send id."""
+        with self._lock:
+            return self._send_id_refusal_locked(client_id)
+
     def claim_send(
             self, client_id: str
-            ) -> tuple[str, dict[str, Any] | None]:
+            ) -> tuple[str, Any]:
         """Atomically claim one send for recording.
 
         ("claimed", None): this caller records + remembers,
@@ -26023,10 +26084,13 @@ class WebAdapter(ChatAdapter):
         send already delivered - answer the original, deliver
         nothing. ("cancelled", None): a cancel tombstone
         landed before the claim - it wins, send nothing.
-        A concurrent send holding the claim is waited out
-        (the claim covers only record + remember, never the
-        runtime delivery), then dedupe/cancel re-check, so
-        two tabs flushing the same client_id deliver once.
+        ("reserved", code): the id names a pending scheduled
+        send, a pending reminder, or a resolved undelivered
+        tombstone - refuse, send nothing. A concurrent send
+        holding the claim is waited out (the claim covers
+        only record + remember, never the runtime delivery),
+        then dedupe/cancel/reserved re-check, so two tabs
+        flushing the same client_id deliver once.
         """
         while True:
             with self._lock:
@@ -26036,6 +26100,10 @@ class WebAdapter(ChatAdapter):
                     client_id)
                 if duplicate is not None:
                     return "duplicate", duplicate
+                refusal = self._send_id_refusal_locked(
+                    client_id)
+                if refusal is not None:
+                    return "reserved", refusal
                 event = self._send_claims.get(client_id)
                 if event is None:
                     self._send_claims[client_id] = \
@@ -28532,6 +28600,24 @@ class WebAdapter(ChatAdapter):
                              "cancelled or queued "
                              "again",
                     **self._outbox_snapshot_locked()}
+            refusal = self._send_id_refusal_locked(
+                raw_client_id)
+            if raw_action in ("register", "cancel") \
+                    and refusal is not None:
+                return 409, {
+                    "ok": False, "code": refusal,
+                    "error": (
+                        "that failed message was already "
+                        "dismissed or resent on another "
+                        "device \u2014 it cannot be "
+                        "queued or cancelled again"
+                        if refusal == "undelivered_resolved"
+                        else
+                        "that send id names a pending "
+                        "scheduled message or reminder "
+                        "\u2014 it cannot be queued or "
+                        "cancelled as an outbox send"),
+                    **self._outbox_snapshot_locked()}
             if raw_action == "register" and \
                     raw_client_id in \
                     self._outbox_cancelled:
@@ -28692,6 +28778,29 @@ class WebAdapter(ChatAdapter):
                         "error": "that message "
                                  "already reached "
                                  "Devon",
+                        **self.
+                        _undelivered_snapshot_locked()}
+                if self._send_id_refusal_locked(
+                        raw_client_id) == \
+                        "send_id_reserved":
+                    return 409, {
+                        "ok": False,
+                        "code": "send_id_reserved",
+                        "error": "that send id names a "
+                                 "pending scheduled "
+                                 "message or reminder "
+                                 "\u2014 it is not a "
+                                 "failed send",
+                        **self.
+                        _undelivered_snapshot_locked()}
+                if raw_client_id in self._send_claims:
+                    return 409, {
+                        "ok": False,
+                        "code":
+                            "undelivered_already_"
+                            "delivered",
+                        "error": "that message is "
+                                 "sending right now",
                         **self.
                         _undelivered_snapshot_locked()}
                 assert item is not None
