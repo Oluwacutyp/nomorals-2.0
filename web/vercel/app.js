@@ -16276,6 +16276,9 @@ function codeItemLabel(item) {
  * auto-fetched) — javascript:, data: and friends stay
  * literal words. Footnote references with definitions become
  * numbered markers with a notes block at the end of the reply.
+ * A marker inside a details fold, quote, alert or
+ * definition keeps its superscript jump button through
+ * the recursive render of its container.
  * Maths ($...$, $$...$$, \(...\), \[...\]) becomes readable
  * symbols, fractions and scripts; currency stays currency.
  * A <details> section becomes a collapsible block with
@@ -16759,9 +16762,16 @@ function resolveRichRefs(text) {
   }
   return kept.join("\n");
 }
-function extractRichFootnotes(text) {
-  var s = String(text === undefined || text === null ? "" : text)
-    .replace(/[\uE000\uE001]/g, "");
+function extractRichFootnotes(text, keepMarkers) {
+  var s = String(text === undefined || text === null ? "" : text);
+  /* Raw reply words may not spoof a marker: sentinel
+   * copies are stripped. Recursive container text is
+   * already extracted, so its generated markers are
+   * kept (keepMarkers) or the superscript would degrade
+   * to a plain digit glued to the sentence. */
+  if (!keepMarkers) {
+    s = s.replace(/[\uE000\uE001]/g, "");
+  }
   if (s.indexOf("[^") === -1) return { text: s, notes: [] };
   var lines = s.split("\n"), defs = Object.create(null);
   var defKey = [], i, m;
@@ -16940,9 +16950,10 @@ function parseDefListAt(lines, idx) {
   return { block: { type: "deflist", items: items },
     next: j };
 }
-function parseRichBlocks(text) {
+function parseRichBlocks(text, keepMarkers) {
   var fn = extractRichFootnotes(resolveRichRefs(String(
-    text === undefined || text === null ? "" : text)));
+    text === undefined || text === null ? "" : text)),
+    keepMarkers);
   var s = fn.text;
   var lines = s.split("\n"), out = [], i = 0;
   function isBlockStart(line) {
@@ -17164,6 +17175,14 @@ function appendRichInline(parent, tokens, prefix, codeClass,
           var note = document.getElementById(
             fnCtx.id + "-" + t.num);
           if (note) {
+            var up = note.parentNode;
+            while (up) {
+              if (String(up.tagName || up.tag || "")
+                  .toLowerCase() === "details") {
+                up.open = true;
+              }
+              up = up.parentNode;
+            }
             note.scrollIntoView({ block: "center" });
             note.focus({ preventScroll: true });
           }
@@ -17266,7 +17285,7 @@ function appendCodeBlock(parent, seg, prefix) {
   parent.appendChild(wrap);
 }
 function appendRichBlocks(parent, text, prefix, codeClass,
-    fnCtx) {
+    fnCtx, keepMarkers) {
   if (!fnCtx) {
     fnCtx = { id: "richfn" +
         Math.random().toString(36).slice(2, 10), seen: {} };
@@ -17287,12 +17306,12 @@ function appendRichBlocks(parent, text, prefix, codeClass,
         appendCodeBlock(parent, seg, prefix);
       } else if (seg.text) {
         appendRichBlocks(parent, seg.text, prefix,
-          codeClass, fnCtx);
+          codeClass, fnCtx, keepMarkers);
       }
     });
     return;
   }
-  parseRichBlocks(text).forEach(function (b) {
+  parseRichBlocks(text, keepMarkers).forEach(function (b) {
     if (b.type === "rule") {
       var hr = document.createElement("hr");
       hr.className = prefix + "rule";
@@ -17380,7 +17399,7 @@ function appendRichBlocks(parent, text, prefix, codeClass,
         prefix, codeClass, fnCtx);
       det.appendChild(sum);
       appendRichBlocks(det, b.text, prefix, codeClass,
-        fnCtx);
+        fnCtx, true);
       parent.appendChild(det);
     } else if (b.type === "alert") {
       var box = document.createElement("div");
@@ -17396,7 +17415,7 @@ function appendRichBlocks(parent, text, prefix, codeClass,
       box.appendChild(head);
       if (b.text) {
         appendRichBlocks(box, b.text, prefix, codeClass,
-          fnCtx);
+          fnCtx, true);
       }
       parent.appendChild(box);
     } else if (b.type === "deflist") {
@@ -17416,7 +17435,7 @@ function appendRichBlocks(parent, text, prefix, codeClass,
           dd.className = prefix + "defdef";
           applyTextDir(dd, def);
           appendRichBlocks(dd, def, prefix, codeClass,
-            fnCtx);
+            fnCtx, true);
           dl.appendChild(dd);
         });
       });
@@ -17443,6 +17462,14 @@ function appendRichBlocks(parent, text, prefix, codeClass,
           var refEl = document.getElementById(
             fnCtx.id + "-ref-" + item.num);
           if (refEl) {
+            var up = refEl.parentNode;
+            while (up) {
+              if (String(up.tagName || up.tag || "")
+                  .toLowerCase() === "details") {
+                up.open = true;
+              }
+              up = up.parentNode;
+            }
             refEl.scrollIntoView({ block: "center" });
             refEl.focus({ preventScroll: true });
           }
@@ -17460,7 +17487,7 @@ function appendRichBlocks(parent, text, prefix, codeClass,
       applyTextDir(node, b.text);
       if (b.type === "quote") {
         appendRichBlocks(node, b.text, prefix, codeClass,
-          fnCtx);
+          fnCtx, true);
       } else {
         appendRichInline(node, parseRichInline(b.text),
           prefix, codeClass, fnCtx);
