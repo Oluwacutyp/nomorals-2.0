@@ -67,7 +67,7 @@ class BlockDirTests(unittest.TestCase):
                 _grab(source, "function appendRichBlocks",
                       "\n}\n"))
         script = r"""
-const sources = JSON.parse(process.argv[1]);
+const sources = JSON.parse(require("fs").readFileSync(0, "utf8"));
 function makeNode(tag) {
   return { tag: tag, children: [], style: {},
     className: "", dir: undefined,
@@ -130,7 +130,7 @@ console.log(JSON.stringify(out));
         # for the extracted console source only.
         sources[1] = sources[1].replace("\\\\", "\\")
         result = subprocess.run(
-            ["node", "-e", script, json.dumps(sources)],
+            ["node", "-e", script], input=json.dumps(sources),
             capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         out = json.loads(result.stdout)

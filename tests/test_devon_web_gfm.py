@@ -122,8 +122,9 @@ console.log(JSON.stringify(out));
     def test_wiring_both_uis(self):
         for source in (JS, CONSOLE):
             self.assertIn('t.type === "del"', source)
-            self.assertIn('document.createElement("s")', source)
-            self.assertIn('prefix + "del"', source)
+            self.assertIn(
+                't.type === "del" ? "s" : t.type', source)
+            self.assertIn("prefix + t.type", source)
             self.assertIn("item.task", source)
             self.assertIn('prefix + "task"', source)
             self.assertIn('prefix + "task-box"', source)

@@ -42,7 +42,7 @@ class RichTextLogicTests(unittest.TestCase):
         self.assertEqual(blocks[0], blocks[1],
                          "pure rich-render block must be identical")
         script = """
-const blocks = JSON.parse(process.argv[1]);
+const blocks = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const out = blocks.map(function (block) {
   const f = new Function(block +
     ";return {safeRichHref, parseRichInline, parseRichBlocks};")();
@@ -85,7 +85,7 @@ const out = blocks.map(function (block) {
 console.log(JSON.stringify(out));
 """
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(blocks)],
+            ["node", "-e", script], input=json.dumps(blocks),
             capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         results = json.loads(proc.stdout)
@@ -160,11 +160,15 @@ console.log(JSON.stringify(out));
                 t["type"] == "text" for t in r[key]), key)
         self.assertIn("javascript:alert",
                       "".join(t["text"] for t in r["jsLink"]))
-        # Markup stays text; emphasis around it still parses.
+        # Unsafe markup degrades to inert words (the
+        # onerror handler is dropped, never carried);
+        # emphasis around it still parses.
         self.assertEqual(r["markup"][0], {
-            "type": "text",
-            "text": "<img src=x onerror=alert(1)> "})
-        self.assertEqual(r["markup"][1]["type"], "strong")
+            "type": "text", "text": "Image"})
+        self.assertNotIn("onerror",
+                         json.dumps(r["markup"]))
+        self.assertIn("strong", [x["type"]
+                                 for x in r["markup"]])
         self.assertEqual(r["snake"], [
             {"type": "text", "text": "use snake_case_name here"}])
         self.assertTrue(all(

@@ -715,6 +715,12 @@ h6.chat-rich-heading { font-size: 1.02em; }
 .chat-rich-task-done { opacity: 0.65; }
 .chat-rich-link { color: var(--accent, #6ea8fe);
   text-decoration: underline; word-break: break-all; }
+.chat-rich-mark { background: rgba(255, 213, 79, .35);
+  color: inherit; padding: 0 .1em; border-radius: .15em; }
+.chat-rich-kbd { border: 1px solid currentColor;
+  border-bottom-width: 2px; border-radius: .3em;
+  padding: 0 .3em; font-family: inherit;
+  font-size: .9em; }
 .chat-rich-math {
   font-family: Georgia, "Times New Roman", serif;
   font-style: italic; padding: 0 0.1em; }

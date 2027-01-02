@@ -2244,6 +2244,18 @@ function readAloudSpeechText(raw) {
   var text = String(raw || "").slice(0, 20000).replace(/[\uD800-\uDBFF]$/, "");
   text = text.replace(/```[\s\S]*?(```|$)/g,
     " Code block skipped. ");
+  text = text.replace(/<img\b([^<>]*)>/gi,
+    function (whole, rawAttrs) {
+      var alt = /alt\s*=\s*(?:"([^"]*)"|'([^']*)')/i
+        .exec(rawAttrs);
+      var words = alt
+        ? String(alt[1] || alt[2] || "").trim() : "";
+      return words ? " Image: " + words + ". "
+        : " Image skipped. ";
+    });
+  text = text.replace(
+    /<a\b[^<>]*>([\s\S]{0,1000}?)<\/a\s*>/gi, "$1");
+  text = text.replace(/<br\s*\/?>/gi, " ");
   text = text.replace(
     /\[!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)\]\((?:[^()]|\([^()]*\))*\)/g,
     function (m, alt) {
@@ -15913,6 +15925,50 @@ function extractEntryLinks(text) {
       }
       return " ";
     });
+  /* Inline HTML lists exactly what the reader was
+   * offered: a safe <a> under its label (an <img>
+   * inside it under the alt text), an <img> under
+   * its alt text; unsafe forms list nothing and
+   * their attribute URLs never leak in as bare
+   * links. */
+  s = s.replace(
+    /<a\b([^<>]*)>([\s\S]{0,1000}?)<\/a\s*>/gi,
+    function (whole, rawAttrs, label) {
+      var attrs = richHtmlAttrs(rawAttrs);
+      var href = safeRichHref(attrs.href || "");
+      var mail = /^mailto:([A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,})$/i
+        .exec(String(attrs.href || "").trim());
+      var img = label.match(/<img\b([^<>]*)>/i);
+      var words = img
+        ? (richHtmlAttrs(img[1]).alt || "")
+        : label.replace(/<[^>]+>/g, " ");
+      if (href) add(href, words);
+      else if (mail) {
+        var mailHref = "mailto:" + mail[1];
+        if (!seen[mailHref]) {
+          seen[mailHref] = true;
+          out.push({ href: mailHref,
+            label: decodeRichEntities(words)
+              .replace(/\s+/g, " ").trim()
+              .slice(0, 200).replace(/[\uD800-\uDBFF]$/, "") ||
+              mail[1] });
+        }
+      } else if (img) {
+        var src = safeRichHref(
+          richHtmlAttrs(img[1]).src || "");
+        if (src && /^https:/i.test(src)) {
+          add(src, words);
+        }
+      }
+      return " ";
+    });
+  s = s.replace(/<img\b([^<>]*)>/gi,
+    function (whole, rawAttrs) {
+      var attrs = richHtmlAttrs(rawAttrs);
+      var src = safeRichHref(attrs.src || "");
+      if (src) add(src, attrs.alt || "Image");
+      return " ";
+    });
   var md = /\[([^\]\n]+)\]\(\s*(?:<(https?:\/\/[^<>\s]+)>|(https?:\/\/(?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/gi, m;
   var masked = s.replace(md, function (whole, label,
       angleHref, href) {
@@ -16580,6 +16636,12 @@ function codeItemLabel(item) {
  * HTML entities (&amp;, &#8377;, &mdash;) decode in text,
  * labels, alt text and destinations; code keeps them
  * literal and unknown entities stay exactly as sent.
+ * A safe inline HTML subset (<a>, <img>, strong/b,
+ * em/i, s/del, mark, u, sub, sup, kbd, small, span,
+ * code, br) renders through the same tokens, with
+ * only href/src/alt/title read and every other
+ * attribute dropped; unsafe destinations keep only
+ * their label words and unknown tags stay literal.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 /* HTML entities a model emits when it copies from a web
@@ -16893,6 +16955,45 @@ function richMaskCodeSpans(line, spans) {
   }
   return out;
 }
+/* Safe inline HTML a model copies from a web page:
+ * only href/src/alt/title are ever read, every other
+ * attribute (onclick, style, class) is dropped, and
+ * destinations pass the same safeRichHref gate as
+ * markdown. Unknown tags stay literal words. */
+function richHtmlAttrs(raw) {
+  var attrs = Object.create(null), m = null;
+  var re = /([A-Za-z][A-Za-z0-9-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  while ((m = re.exec(String(raw || ""))) !== null) {
+    var key = m[1].toLowerCase();
+    if (!(key in attrs)) {
+      attrs[key] = decodeRichEntities(
+        m[2] !== undefined ? m[2] :
+        m[3] !== undefined ? m[3] : m[4]);
+    }
+  }
+  return attrs;
+}
+function richHtmlCap(raw) {
+  return String(raw || "").trim()
+    .slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
+}
+function richHtmlImageToken(attrs) {
+  var src = safeRichHref(attrs.src || "");
+  var alt = richHtmlCap(attrs.alt);
+  var title = richHtmlCap(attrs.title);
+  if (src && /^https:/i.test(src)) {
+    return { type: "image", href: src, alt: alt };
+  }
+  if (src) {
+    var tok = { type: "link", href: src,
+      children: [{ type: "text",
+        text: alt || "Image" }] };
+    if (title) tok.title = title;
+    return tok;
+  }
+  return { type: "text",
+    text: alt ? "Image: " + alt : "Image" };
+}
 function richInlineTokens(text, allowLinks) {
   var s = String(text === undefined || text === null ? "" : text);
   var out = [], buf = "";
@@ -17038,6 +17139,101 @@ function richInlineTokens(text, allowLinks) {
         out.push(linkTok);
         i += m[0].length; continue;
       }
+    }
+    if (rest[0] === "<" &&
+        (m = rest.match(/^<br\s*\/?>/i))) {
+      flush();
+      out.push({ type: "break" });
+      i += m[0].length; continue;
+    }
+    if (rest[0] === "<" &&
+        (m = rest.match(/^<img\b([^<>]*)>/i))) {
+      var htmlImg = richHtmlAttrs(m[1]);
+      flush();
+      if (allowLinks) {
+        out.push(richHtmlImageToken(htmlImg));
+      } else {
+        var htmlAlt = richHtmlCap(htmlImg.alt);
+        out.push({ type: "text",
+          text: htmlAlt ? "Image: " + htmlAlt
+            : "Image" });
+      }
+      i += m[0].length; continue;
+    }
+    if (rest[0] === "<" &&
+        (m = rest.match(/^<a\b([^<>]*)>([\s\S]{0,1000}?)<\/a\s*>/i)) &&
+        m[2].indexOf("\n\n") === -1) {
+      var htmlAttrs = richHtmlAttrs(m[1]);
+      var htmlHref = safeRichHref(htmlAttrs.href || "");
+      var htmlMail = /^mailto:([A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,})$/i
+        .exec(String(htmlAttrs.href || "").trim());
+      var htmlTitle = richHtmlCap(htmlAttrs.title);
+      var wrappedImg = m[2].trim().match(
+        /^<img\b([^<>]*)>$/i);
+      flush();
+      if (wrappedImg) {
+        var wrapAttrs = richHtmlAttrs(wrappedImg[1]);
+        var wrapSrc = safeRichHref(wrapAttrs.src || "");
+        var wrapAlt = richHtmlCap(wrapAttrs.alt);
+        if (allowLinks && htmlHref && wrapSrc &&
+            /^https:/i.test(wrapSrc)) {
+          var wrapTok = { type: "linked-image",
+            href: htmlHref, src: wrapSrc,
+            alt: wrapAlt };
+          if (htmlTitle) wrapTok.title = htmlTitle;
+          out.push(wrapTok);
+        } else if (allowLinks && htmlHref) {
+          var wrapLink = { type: "link",
+            href: htmlHref,
+            children: [{ type: "text",
+              text: wrapAlt || "Image" }] };
+          if (htmlTitle) wrapLink.title = htmlTitle;
+          out.push(wrapLink);
+        } else if (allowLinks) {
+          out.push(richHtmlImageToken(wrapAttrs));
+        } else {
+          out.push({ type: "text",
+            text: wrapAlt ? "Image: " + wrapAlt
+              : "Image" });
+        }
+      } else if (allowLinks && (htmlHref || htmlMail)) {
+        var htmlTok = { type: "link",
+          href: htmlHref || ("mailto:" + htmlMail[1]),
+          children: m[2].trim()
+            ? richInlineTokens(m[2], false)
+            : [{ type: "text",
+                text: htmlHref || htmlMail[1] }] };
+        if (htmlTitle) htmlTok.title = htmlTitle;
+        out.push(htmlTok);
+      } else {
+        /* Unsafe or missing destination: the label
+         * words stand alone, nothing links. */
+        richInlineTokens(m[2], false).forEach(
+          function (tok) { out.push(tok); });
+      }
+      i += m[0].length; continue;
+    }
+    if (rest[0] === "<" &&
+        (m = rest.match(/^<(strong|b|em|i|s|del|strike|mark|u|sub|sup|kbd|small|span|code)\b[^<>]*>([\s\S]{0,1000}?)<\/\1\s*>/i)) &&
+        m[2].indexOf("\n\n") === -1) {
+      var htmlTag = m[1].toLowerCase();
+      flush();
+      if (htmlTag === "code") {
+        out.push({ type: "code",
+          text: decodeRichEntities(m[2]) });
+      } else if (htmlTag === "span") {
+        richInlineTokens(m[2], allowLinks).forEach(
+          function (tok) { out.push(tok); });
+      } else {
+        var htmlType = htmlTag === "b" ? "strong"
+          : htmlTag === "i" ? "em"
+          : (htmlTag === "s" || htmlTag === "strike")
+            ? "del" : htmlTag;
+        out.push({ type: htmlType,
+          children: richInlineTokens(m[2],
+            allowLinks) });
+      }
+      i += m[0].length; continue;
     }
     if (allowLinks &&
         (m = rest.match(/^<((?:https?:\/\/)[^<>\s]+)>/i))) {
@@ -17818,14 +18014,17 @@ function appendRichInline(parent, tokens, prefix, codeClass,
       appendRichInline(a, t.children, prefix, codeClass,
         fnCtx);
       parent.appendChild(a);
-    } else if (t.type === "del") {
-      var sEl = document.createElement("s");
-      sEl.className = prefix + "del";
-      appendRichInline(sEl, t.children, prefix, codeClass,
-        fnCtx);
-      parent.appendChild(sEl);
-    } else if (t.type === "strong" || t.type === "em") {
-      var n = document.createElement(t.type);
+    } else if (t.type === "break") {
+      parent.appendChild(
+        document.createElement("br"));
+    } else if (["strong", "em", "del", "mark", "u",
+        "sub", "sup", "kbd", "small"]
+        .indexOf(t.type) !== -1) {
+      var n = document.createElement(
+        t.type === "del" ? "s" : t.type);
+      if (t.type !== "strong" && t.type !== "em") {
+        n.className = prefix + t.type;
+      }
       appendRichInline(n, t.children, prefix, codeClass,
         fnCtx);
       parent.appendChild(n);
