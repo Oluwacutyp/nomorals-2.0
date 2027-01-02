@@ -2672,6 +2672,55 @@ function charCapPlan(text) {
       charCapNum(CHAR_CAP - n) + " left." };
 }
 /* charcap:end */
+/* longmsg:start \u2014 pure long-message
+ * collapse logic, node-tested by extraction,
+ * identical in both UIs. Long messages
+ * rendered in full with no collapse: a 20k
+ * reply buried the transcript. Over 1500
+ * characters or 24 lines a message renders
+ * collapsed behind a Show more toggle naming
+ * its size; short messages and junk never
+ * collapse. The expanded choice is keyed by
+ * entry so it survives rebuilds, and search
+ * or deep-link jumps expand their target so
+ * a highlighted match is never clipped. */
+var LONG_MSG_CHARS = 1500;
+var LONG_MSG_LINES = 24;
+function longMsgNum(n) {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+function longMsgPlan(text) {
+  if (typeof text !== "string")
+    return { collapsible: false, chars: 0, lines: 0,
+      moreLabel: "", lessLabel: "Show less" };
+  var lines = text.split(String.fromCharCode(10)).length;
+  var collapsible = text.length > LONG_MSG_CHARS ||
+    lines > LONG_MSG_LINES;
+  return { collapsible: collapsible,
+    chars: text.length, lines: lines,
+    moreLabel: collapsible ?
+      "Show more \u2014 " + longMsgNum(text.length) +
+        " characters" : "",
+    lessLabel: "Show less" };
+}
+function longMsgKey(entry) {
+  if (!entry || typeof entry !== "object") return "";
+  var id = entry.id;
+  if (typeof id === "string" &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+      id !== "__proto__" && id !== "constructor" &&
+      id !== "prototype")
+    return "id:" + id;
+  if (typeof entry.seq === "number" &&
+      isFinite(entry.seq) && entry.seq > 0)
+    return "seq:" + Math.floor(entry.seq);
+  var cid = entry.client_id;
+  if (typeof cid === "string" &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(cid))
+    return "client:" + cid;
+  return "";
+}
+/* longmsg:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -14762,6 +14811,50 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     return btn;
   }
   window.addEventListener("pagehide", stopReadAloud);
+  var longMsgExpanded = {};
+  function expandLongMsg(entry) {
+    var key = longMsgKey(entry);
+    if (key) longMsgExpanded[key] = true;
+    if (entry && entry._longMsgPaint)
+      entry._longMsgPaint();
+  }
+  function longMsgToggle(entry, body, text) {
+    var plan = longMsgPlan(text);
+    if (!plan.collapsible) return null;
+    var key = longMsgKey(entry);
+    var localOpen = false;
+    var btn = el("button", "longmsgtoggle");
+    btn.type = "button";
+    function paint() {
+      var open = key ? !!longMsgExpanded[key] : localOpen;
+      body.classList.toggle("longmsg-collapsed", !open);
+      btn.textContent = open ? plan.lessLabel :
+        plan.moreLabel;
+      btn.setAttribute("aria-expanded",
+        open ? "true" : "false");
+    }
+    btn.onclick = function () {
+      if (key) {
+        if (longMsgExpanded[key])
+          delete longMsgExpanded[key];
+        else {
+          var keys = Object.keys(longMsgExpanded);
+          if (keys.length >= 200)
+            delete longMsgExpanded[keys[0]];
+          longMsgExpanded[key] = true;
+        }
+      } else localOpen = !localOpen;
+      paint();
+    };
+    if (entry && typeof entry === "object") {
+      try {
+        Object.defineProperty(entry, "_longMsgPaint",
+          { value: paint, configurable: true });
+      } catch (e) { entry._longMsgPaint = paint; }
+    }
+    paint();
+    return btn;
+  }
   function renderRichText(body, text) {
     body.textContent = "";
     parseCodeSegments(text).forEach(function (seg) {
@@ -15602,6 +15695,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     var m = searchMatches[searchPos];
     var e = m && chatTranscript[m.index];
     if (e && e._node) {
+      expandLongMsg(e);
       e._node.classList.add("chat-search-current");
       if (scroll && e._node.scrollIntoView) {
         e._node.scrollIntoView({ block: "center",
@@ -17677,6 +17771,9 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     var body = el("div", "");
     renderRichText(body, text);
     bubble.appendChild(body);
+    var longBtn = longMsgToggle(
+      (opts && opts.entry) || opts, body, text);
+    if (longBtn) bubble.appendChild(longBtn);
     if (opts && opts.entry && opts.entry.edited &&
         !opts.entry.deleted) {
       bubble.appendChild(el("div", "chat-edited-mark",
@@ -25029,6 +25126,7 @@ function viewFocusPlan(savedKey, view, keys) {
       if (e.id === msgDeepLinkId && e._node) found = e;
     });
     if (!found) return false;
+    expandLongMsg(found);
     found._node.classList.add("chat-msg-current");
     if (msgDeepLinkPending === msgDeepLinkId) {
       msgDeepLinkPending = "";
