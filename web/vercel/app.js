@@ -332,6 +332,49 @@
     $("conn-text").textContent = text;
   }
 
+/* offline-banner:start — pure offline-awareness logic,
+ * node-tested by extraction, identical in both UIs. The
+ * shell opens offline and sends queue offline, but nothing
+ * said so: the connection bar kept claiming "Connected"
+ * from the last probe. Only a strict false from the
+ * browser shows the banner; junk never cries offline, and
+ * the queued count is named only when messages wait. */
+function offlineBannerPlan(online, queued) {
+  if (online !== false) return {show: false, text: ""};
+  var n = (typeof queued === "number" && isFinite(queued) &&
+    queued > 0) ? Math.floor(queued) : 0;
+  var text = "You're offline \— Devon can't be reached " +
+    "right now. Drafts stay saved here, and messages you " +
+    "send will queue and go automatically when the " +
+    "connection returns";
+  if (n === 1) text += " (1 message queued).";
+  else if (n > 1) text += " (" + n + " messages queued).";
+  else text += ".";
+  return {show: true, text: text};
+}
+/* offline-banner:end */
+  function refreshOfflineBanner() {
+    var plan = offlineBannerPlan(
+      typeof navigator !== "undefined" ?
+        navigator.onLine : true,
+      typeof outbox !== "undefined" && outbox ?
+        outbox.length : 0);
+    var bar = $("offline-banner");
+    if (bar) {
+      bar.hidden = !plan.show;
+      bar.textContent = plan.text;
+    }
+    if (plan.show) {
+      setConn("bad", "Offline — Devon unreachable. " +
+        "Sends queue and go automatically on reconnect.");
+    } else if (connState === "bad" &&
+        lastConnText.indexOf("Offline") === 0) {
+      testConnection(false);
+    }
+    return plan;
+  }
+  window.addEventListener("offline", refreshOfflineBanner);
+
   function testConnection(showToast) {
     if (settings.mode === "direct" && !settings.apiBase) {
       setConn("bad", "No API address saved — open Settings.");
@@ -20877,6 +20920,7 @@ function pickRemoveConfirmText(item) {
     return { ok: true };
   }
   function scheduleOutbox(ms) {
+    refreshOfflineBanner();
     if (outboxTimer) clearTimeout(outboxTimer);
     if (!outbox.length) return;
     outboxTimer = setTimeout(flushOutbox,
@@ -21117,8 +21161,10 @@ function pickRemoveConfirmText(item) {
     });
   }
   window.addEventListener("online", function () {
+    refreshOfflineBanner();
     scheduleOutbox(0);
   });
+  refreshOfflineBanner();
 
   function sendChat(text, items) {
     var input = $("chat-input");

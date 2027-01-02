@@ -780,6 +780,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="remindbar" hidden aria-label="Pending reminders"></div>
 <div id="remindchooser" hidden role="group" aria-label="Remind me about this message"><span id="remindchooserlabel"></span><button id="remind1h" type="button">In 1 hour</button><button id="remindtomorrow" type="button">Tomorrow 9am</button><label>Custom <input id="remindcustom" type="datetime-local" aria-label="Custom reminder time"></label><button id="remindcustomset" type="button">Set reminder</button><button id="remindchoosercancel" type="button">Cancel</button></div>
 <div id="threadbar" hidden aria-label="Reply thread"></div>
+<div id="offlinebanner" role="alert" hidden></div>
 <div id="log" aria-live="polite"></div>
 <button id="jumpnew" type="button" hidden>New messages</button>
 <div id="meta" role="status"></div>
@@ -18577,6 +18578,7 @@ outboxSyncRecord("register",item);
 scheduleOutbox(outboxBackoffMs(item.attempts));
 return {ok:true};}
 function scheduleOutbox(ms){
+refreshOfflineBanner();
 if(outboxTimer)clearTimeout(outboxTimer);
 if(!outbox.length)return;
 outboxTimer=setTimeout(flushOutbox,Math.max(0,ms||0));}
@@ -18719,8 +18721,39 @@ outboxFlushId=null;outboxFlushController=null;
 outboxFlushCancelled=false;}
 renderOutboxPanel();
 if(proceed&&outbox.length)flushOutbox();});}
+/* offline-banner:start — pure offline-awareness logic,
+ * node-tested by extraction, identical in both UIs. The
+ * shell opens offline and sends queue offline, but nothing
+ * said so: the connection bar kept claiming "Connected"
+ * from the last probe. Only a strict false from the
+ * browser shows the banner; junk never cries offline, and
+ * the queued count is named only when messages wait. */
+function offlineBannerPlan(online, queued) {
+  if (online !== false) return {show: false, text: ""};
+  var n = (typeof queued === "number" && isFinite(queued) &&
+    queued > 0) ? Math.floor(queued) : 0;
+  var text = "You're offline \— Devon can't be reached " +
+    "right now. Drafts stay saved here, and messages you " +
+    "send will queue and go automatically when the " +
+    "connection returns";
+  if (n === 1) text += " (1 message queued).";
+  else if (n > 1) text += " (" + n + " messages queued).";
+  else text += ".";
+  return {show: true, text: text};
+}
+/* offline-banner:end */
+function refreshOfflineBanner(){
+var plan=offlineBannerPlan(
+typeof navigator!=="undefined"?navigator.onLine:true,
+typeof outbox!=="undefined"&&outbox?outbox.length:0);
+var bar=document.getElementById("offlinebanner");
+if(bar){bar.hidden=!plan.show;bar.textContent=plan.text;}
+return plan;}
+window.addEventListener("offline",refreshOfflineBanner);
 window.addEventListener("online",function(){
+refreshOfflineBanner();
 scheduleOutbox(0);});
+refreshOfflineBanner();
 function maxSeq(){var m=Math.max(syncFloor,syncCursor);
 transcript.forEach(function(e){
 if(e.seq&&e.seq>m)m=e.seq;});return m;}

@@ -876,3 +876,10 @@ select, textarea {
   img, video { max-width: 100%; }
   @page { margin: 15mm; }
 }
+
+.offline-banner {
+  margin: 0 auto 10px; max-width: 1100px; padding: 10px 14px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel); color: var(--text); font-weight: 600;
+}
+.offline-banner[hidden] { display: none; }
