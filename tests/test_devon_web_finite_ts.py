@@ -100,7 +100,7 @@ class FiniteTsUiTests(unittest.TestCase):
 
     def _run_ui(self, blocks):
         script = r"""
-const blocks = JSON.parse(process.argv[1]);
+const blocks = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const f = new Function(blocks.join("\n") +
   ";return {cleanDraft, cleanCurrentPlace, cleanSavedItem," +
   " cleanReminderItem, cleanOutboxItem," +
@@ -139,7 +139,7 @@ console.log(JSON.stringify({
 }));
 """
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(blocks)],
+            ["node", "-e", script], input=json.dumps(blocks),
             capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         r = json.loads(proc.stdout)

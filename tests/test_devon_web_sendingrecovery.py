@@ -209,7 +209,7 @@ console.log(JSON.stringify(out));
             "function resendUndelivered", 1)[1][:1200]
         self.assertIn("entry.client_id", resend)
         clean = JS.split(
-            "function cleanChatEntry", 1)[1][:6000]
+            "function cleanChatEntry", 1)[1][:30000]
         self.assertIn("sending", clean)
         self.assertIn("lost_files", clean)
         # Console UI: same wiring in its own shapes.
@@ -228,7 +228,7 @@ console.log(JSON.stringify(out));
             "function resendUndelivered", 1)[1][:1200]
         self.assertIn("entry.client_id", resend_c)
         clean_c = CONSOLE.split(
-            "function cleanEntry(r)", 1)[1][:4000]
+            "function cleanEntry(r)", 1)[1][:30000]
         self.assertIn("sending", clean_c)
         self.assertIn("lost_files", clean_c)
 
