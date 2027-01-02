@@ -249,7 +249,10 @@
       });
   }
 
-  /* Progressive media (proxy mode): a media element cannot send an
+  /* Service worker (registered at boot): caches the secret-free
+   * app shell so installed Devon opens offline (audit115), and
+   * streams progressive media in proxy mode -- a media element
+   * cannot send an
    * Authorization header, so media-sw.js holds the token in worker
    * memory and adds it to /api/console/media requests, Range and
    * all. Direct mode is cross-origin (no worker can intercept it)
@@ -266,8 +269,7 @@
     }).catch(function () {});
   }
   function ensureMediaWorker() {
-    if (settings.mode !== "proxy" ||
-        !("serviceWorker" in navigator)) {
+    if (!("serviceWorker" in navigator)) {
       return Promise.resolve(false);
     }
     if (mediaWorkerReady) return mediaWorkerReady;
@@ -27251,6 +27253,7 @@ function viewFocusPlan(savedKey, view, keys) {
   wireMediaSession();
   wireShortcuts();
   wireInstallPrompt();
+  ensureMediaWorker();
   trapModalTab($("settings-modal"));
   trapModalTab($("shortcuts-modal"));
   loadChatState();

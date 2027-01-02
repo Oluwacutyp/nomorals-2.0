@@ -22878,6 +22878,7 @@ installNote(choice&&choice.outcome);})
 installOffer=null;syncInstallButton();});});
 syncInstallButton();})();
 restoreDraft();applyShareIn();growComposer();refreshCharCount();
+ensureMediaWorker();
 loadOutbox();ensureQueuedEntries();recoverSending();
 if(outbox.length)renderAll();
 scheduleOutbox(0);
@@ -23027,13 +23028,90 @@ _ICON_512_PNG = base64.b64decode(
 # issues its own Range requests, which cannot carry a header, so this
 # worker (registered by the console page, token held in worker memory
 # only, posted by the page, never persisted or put in a URL) adds the
-# X-Console-Token header to /console/media requests and forwards them
-# untouched otherwise -- Range included, response streamed back.
+# X-Console-Token header to /console/media requests -- Range
+# included, response streamed back. It also caches the secret-free
+# app shell (audit115) so the installed console opens offline;
+# everything else passes through untouched.
 _MEDIA_SW_JS = """'use strict';
 var consoleToken = '';
-self.addEventListener('install', function (e) { self.skipWaiting(); });
+
+/* Offline app shell (audit115): the installed app must open with
+ * no connection so drafts and the offline outbox stay reachable.
+ * Only the secret-free shell paths below are cached, network-first
+ * (fresh online, cached offline). API, media, credentialed,
+ * cross-origin and non-GET traffic is never intercepted for the
+ * cache, and cache keys are bare paths -- share-in words or any
+ * other query never ride a key. */
+var SHELL_CACHE = 'devon-shell-v1';
+var SHELL_PATHS = ['/', '/console', '/console/manifest.webmanifest',
+  '/console/icon-192.png', '/console/icon-512.png'];
+var SHELL_HOME = '/console';
+
+function shellKey(url) {
+  return url.origin + url.pathname;
+}
+
+function precacheShell() {
+  return caches.open(SHELL_CACHE).then(function (cache) {
+    return Promise.all(SHELL_PATHS.map(function (path) {
+      return fetch(path).then(function (resp) {
+        if (resp && resp.ok) {
+          return cache.put(self.location.origin + path,
+                           resp.clone());
+        }
+      }).catch(function () {});
+    }));
+  }).catch(function () {});
+}
+
+function pruneShellCaches() {
+  return caches.keys().then(function (names) {
+    return Promise.all(names.map(function (name) {
+      if (name.indexOf('devon-shell-') === 0 &&
+          name !== SHELL_CACHE) {
+        return caches.delete(name);
+      }
+    }));
+  }).catch(function () {});
+}
+
+function serveShell(event, url) {
+  var key = shellKey(url);
+  event.respondWith(
+    fetch(event.request).then(function (resp) {
+      if (resp && resp.ok) {
+        var copy = resp.clone();
+        caches.open(SHELL_CACHE).then(function (cache) {
+          return cache.put(key, copy);
+        }).catch(function () {});
+      }
+      return resp;
+    }).catch(function () {
+      return caches.open(SHELL_CACHE).then(function (cache) {
+        return cache.match(key).then(function (hit) {
+          if (hit) return hit;
+          if (event.request.mode === 'navigate') {
+            return cache.match(
+              self.location.origin + SHELL_HOME);
+          }
+          return undefined;
+        });
+      }).then(function (hit) {
+        return hit || new Response(
+          'Devon is offline and this part is not cached yet.',
+          { status: 503,
+            headers: { 'Content-Type': 'text/plain' } });
+      });
+    }));
+}
+
+self.addEventListener('install', function (e) {
+  self.skipWaiting();
+  e.waitUntil(precacheShell());
+});
 self.addEventListener('activate', function (e) {
-  e.waitUntil(self.clients.claim());
+  e.waitUntil(
+    Promise.all([self.clients.claim(), pruneShellCaches()]));
 });
 self.addEventListener('message', function (e) {
   var d = e.data || {};
@@ -23043,11 +23121,20 @@ self.addEventListener('message', function (e) {
 });
 self.addEventListener('fetch', function (e) {
   var url = new URL(e.request.url);
-  if (url.origin !== self.location.origin ||
-      url.pathname !== '/console/media') return;
-  var headers = new Headers(e.request.headers);
-  if (consoleToken) headers.set('X-Console-Token', consoleToken);
-  e.respondWith(fetch(new Request(e.request, { headers: headers })));
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname === '/console/media') {
+    var headers = new Headers(e.request.headers);
+    if (consoleToken) headers.set('X-Console-Token', consoleToken);
+    e.respondWith(fetch(new Request(e.request, { headers: headers })));
+    return;
+  }
+  if (e.request.method !== 'GET' ||
+      SHELL_PATHS.indexOf(url.pathname) === -1 ||
+      e.request.headers.get('Authorization') ||
+      e.request.headers.get('X-Console-Token')) {
+    return;
+  }
+  serveShell(e, url);
 });
 """
 
