@@ -1334,6 +1334,26 @@ function slashKeyAction(key, open, count) {
   if (key === "Tab" || key === "Enter") return "complete";
   return "";
 }
+/* Programmatic composer writes (dictation, emoji, synced
+ * draft, restored words, send/schedule clears) fire no
+ * input event, so live suggestions must refresh from the
+ * current text/caret or they complete with stale indices
+ * and mangle the new words. Closed suggestions stay
+ * closed: a write never pops them unprompted. A pick
+ * re-checks the current text/caret against the info the
+ * suggestions were fetched for. */
+function slashInfoSame(a, b) {
+  return !!a && !!b &&
+    a.query === b.query && a.start === b.start &&
+    a.end === b.end;
+}
+function slashWritePlan(open, pending) {
+  return { update: open === true || pending === true };
+}
+function slashPickPlan(text, caret, info, name) {
+  return { complete: slashNameOk(name) &&
+    slashInfoSame(info, slashQuery(text, caret)) };
+}
 /* slash:end */
 /* emoji:start — pure emoji-picker logic, node-tested by
  * extraction. Identical in both UIs. The curated catalog
@@ -15638,6 +15658,7 @@ draftSavedNote(synced)+
 return;}
 var box=document.getElementById("text");
 if(box)box.value=synced?synced.text:"";
+slashComposerWritten();
 pendingReply=synced&&synced.quote?synced.quote:null;
 var bar=document.getElementById("replybar"),
 label=document.getElementById("replytext");
@@ -15683,6 +15704,7 @@ catch(e){draft=null;}
 if(!draft)return;
 var box=document.getElementById("text");
 if(box&&draft.text)box.value=draft.text;
+slashComposerWritten();
 if(draft.quote){pendingReply=draft.quote;
 var bar=document.getElementById("replybar"),
 label=document.getElementById("replytext");
@@ -16697,7 +16719,8 @@ var box=document.getElementById("text");
 if(!box||typeof words!=="string"||!words.trim())
 return false;
 box.value=pendingRestoreText(box.value,words);
-saveDraft();if(box.focus)box.focus();return true;}
+saveDraft();if(box.focus)box.focus();
+slashComposerWritten();return true;}
 function cancelQueued(clientId){
 var mine=outbox.some(function(q){
 return q.client_id===clientId;});
@@ -19860,7 +19883,7 @@ input.value=done.text;
 dictationState.written=done.text;
 try{input.setSelectionRange(done.caret,done.caret);}
 catch(e){}
-saveDraft();
+slashComposerWritten();saveDraft();
 setDictateState(parts.interimText?
 "Listening... interim words show in the box; nothing "+
 "sends until you tap Send.":
@@ -20049,6 +20072,7 @@ var plan=scheduledComposerPlan(box?box.value:"",text,
 (pendingReply&&pendingReply.id)?pendingReply.id:"",
 scheduledReplyId);
 if(plan.clearText&&box)box.value="";
+if(plan.clearText)slashComposerWritten();
 if(plan.clearReply)clearReply();
 if(plan.saveDraft)saveDraft();else clearDraft();
 setSchedState("Scheduled - Devon will get it "+
@@ -20106,6 +20130,7 @@ return{name:it.name||it.file.name,
 mime:it.file.type||"application/octet-stream",
 voice:!!it.voice};}),
 quote:replyTarget||undefined});box.value="";
+slashComposerWritten();
 meta.textContent=items.length?"Uploading to Devon…":"Sending to Devon…";
 /* Stop send door: preparing is a true not-sent,
  * dispatched abort is honest unconfirmed (pure
@@ -20125,7 +20150,8 @@ hideCancel();
 transcript=transcript.filter(function(e){return e!==mine;});
 saveTranscript();renderAll();
 box.value=pendingRestoreText(box.value,text);
-saveDraft();box.focus();meta.textContent=plan.note;}
+saveDraft();box.focus();slashComposerWritten();
+meta.textContent=plan.note;}
 cancelBtn.onclick=function(){
 var plan=sendCancelPlan(sendPhase,items.length>0);
 if(plan.action==="none")return;
@@ -20202,8 +20228,10 @@ else undelivered(e);});})
 .catch(function(e){if(sendCancelled)return;
 sendPhase="done";hideCancel();undelivered(e);});};
 var slashState={open:false,items:[],active:-1,info:null,seq:0,
-timer:0,dismissed:null};
-function slashHide(){slashState.open=false;slashState.items=[];
+timer:0,dismissed:null,pending:false};
+function slashHide(){slashState.seq+=1;
+clearTimeout(slashState.timer);slashState.pending=false;
+slashState.open=false;slashState.items=[];
 slashState.active=-1;var box=document.getElementById("slashbox");
 box.hidden=true;box.textContent="";
 document.getElementById("text").setAttribute("aria-expanded","false");}
@@ -20228,28 +20256,38 @@ box.appendChild(b);});}
 function slashPick(i){var item=slashState.items[i];
 var input=document.getElementById("text");
 if(!item||!slashState.info)return;
+if(!slashPickPlan(input.value,
+typeof input.selectionStart==="number"?
+input.selectionStart:null,slashState.info,
+item.name).complete){slashUpdate();return;}
 var done=slashComplete(input.value,slashState.info,item.name);
 slashHide();if(!done)return;
 input.value=done.text;input.focus();
 try{input.setSelectionRange(done.caret,done.caret);}catch(e){}
 saveDraft();}
+function slashComposerWritten(){
+if(typeof slashState==="undefined"||!slashState)return;
+if(slashWritePlan(slashState.open,
+slashState.pending).update)slashUpdate();}
 function slashUpdate(){var input=document.getElementById("text");
 var info=slashQuery(input.value,
 typeof input.selectionStart==="number"?input.selectionStart:null);
 if(!info){slashState.dismissed=null;slashHide();return;}
 if(slashState.dismissed===info.query){slashHide();return;}
 slashState.info=info;var seq=++slashState.seq;
-clearTimeout(slashState.timer);
+clearTimeout(slashState.timer);slashState.pending=true;
 slashState.timer=setTimeout(function(){
 call("/console/commands?q="+encodeURIComponent(info.query)+
 "&limit=8").then(function(d){
 if(seq!==slashState.seq)return;
+slashState.pending=false;
 slashState.items=cleanSlashCommands(d&&d.commands);
 slashState.active=slashState.items.length?0:-1;
 if(slashState.items.length)slashRender("");
 else slashRender("No command matches /"+info.query+
 " — Enter sends it as typed.");}).catch(function(){
 if(seq!==slashState.seq)return;
+slashState.pending=false;
 slashState.items=[];slashState.active=-1;
 slashRender("Command suggestions unavailable — "+
 "typing and sending still work.");});},120);}
@@ -20308,7 +20346,8 @@ typeof input.selectionEnd==="number"?input.selectionEnd:null,e);
 if(!done)return;input.value=done.text;
 emojiRecentsRecord(e);emojiState.recents=emojiRecentsList();
 saveDraft();emojiRender();input.focus();
-try{input.setSelectionRange(done.caret,done.caret);}catch(err){}}
+try{input.setSelectionRange(done.caret,done.caret);}catch(err){}
+slashComposerWritten();}
 function emojiSetOpen(open,refocus){emojiState.open=open;
 document.getElementById("emojibox").hidden=!open;
 document.getElementById("emojibtn").setAttribute("aria-expanded",

@@ -1116,6 +1116,26 @@ function slashKeyAction(key, open, count) {
   if (key === "Tab" || key === "Enter") return "complete";
   return "";
 }
+/* Programmatic composer writes (dictation, emoji, synced
+ * draft, restored words, send/schedule clears) fire no
+ * input event, so live suggestions must refresh from the
+ * current text/caret or they complete with stale indices
+ * and mangle the new words. Closed suggestions stay
+ * closed: a write never pops them unprompted. A pick
+ * re-checks the current text/caret against the info the
+ * suggestions were fetched for. */
+function slashInfoSame(a, b) {
+  return !!a && !!b &&
+    a.query === b.query && a.start === b.start &&
+    a.end === b.end;
+}
+function slashWritePlan(open, pending) {
+  return { update: open === true || pending === true };
+}
+function slashPickPlan(text, caret, info, name) {
+  return { complete: slashNameOk(name) &&
+    slashInfoSame(info, slashQuery(text, caret)) };
+}
 /* slash:end */
 
 /* emoji:start — pure emoji-picker logic, node-tested by
@@ -15494,6 +15514,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     var input = $("chat-input");
     if (input) input.value =
       synced ? synced.text : "";
+    slashComposerWritten();
     pendingReply = synced && synced.quote
       ? synced.quote : null;
     var bar = $("chat-reply-bar"),
@@ -15562,6 +15583,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     if (!draft) return;
     var input = $("chat-input");
     if (input && draft.text) input.value = draft.text;
+    slashComposerWritten();
     if (draft.quote) {
       pendingReply = draft.quote;
       var bar = $("chat-reply-bar"),
@@ -18793,6 +18815,7 @@ function pickRemoveConfirmText(item) {
     box.value = pendingRestoreText(box.value, words);
     saveDraft();
     if (box.focus) box.focus();
+    slashComposerWritten();
     return true;
   }
   function cancelQueued(clientId) {
@@ -19163,6 +19186,7 @@ function pickRemoveConfirmText(item) {
         }),
         quote: replyTarget || undefined });
     input.value = "";
+    slashComposerWritten();
     input.disabled = true;
     sendBtn.disabled = true;
     $("chat-meta").textContent =
@@ -19221,6 +19245,7 @@ function pickRemoveConfirmText(item) {
       input.disabled = false;
       sendBtn.disabled = false;
       input.focus();
+      slashComposerWritten();
       $("chat-meta").textContent = plan.note;
     }
     var prepare = Promise.all(items.map(function (it) {
@@ -19685,6 +19710,7 @@ function pickRemoveConfirmText(item) {
       dictationState.written = done.text;
       try { input.setSelectionRange(done.caret, done.caret); }
       catch (e) { /* caret is best-effort */ }
+      slashComposerWritten();
       saveDraft();
       setDictateState(parts.interimText ?
         "Listening... interim words show in the box; " +
@@ -19969,6 +19995,7 @@ function pickRemoveConfirmText(item) {
             ? pendingReply.id : "",
           scheduledReplyId);
         if (plan.clearText && box) box.value = "";
+        if (plan.clearText) slashComposerWritten();
         if (plan.clearReply &&
             typeof clearReply === "function") clearReply();
         if (plan.saveDraft) saveDraft(); else clearDraft();
@@ -23701,8 +23728,14 @@ function pickRemoveConfirmText(item) {
       });
   });
   var slashState = { open: false, items: [], active: -1,
-    info: null, seq: 0, timer: 0, dismissed: null };
+    info: null, seq: 0, timer: 0, dismissed: null,
+    pending: false };
   function slashHide() {
+    /* Invalidate the debounced fetch: hiding must not
+     * be undone by a stale render. */
+    slashState.seq += 1;
+    clearTimeout(slashState.timer);
+    slashState.pending = false;
     slashState.open = false; slashState.items = [];
     slashState.active = -1;
     var box = $("chat-slash");
@@ -23748,6 +23781,12 @@ function pickRemoveConfirmText(item) {
     var item = slashState.items[i];
     var input = $("chat-input");
     if (!item || !slashState.info) return;
+    if (!slashPickPlan(input.value,
+        typeof input.selectionStart === "number"
+          ? input.selectionStart : null,
+        slashState.info, item.name).complete) {
+      slashUpdate(); return;
+    }
     var done = slashComplete(input.value, slashState.info,
       item.name);
     slashHide();
@@ -23757,6 +23796,12 @@ function pickRemoveConfirmText(item) {
     try { input.setSelectionRange(done.caret, done.caret); }
     catch (e) { /* caret is best-effort */ }
     saveDraft();
+  }
+  function slashComposerWritten() {
+    if (typeof slashState === "undefined" ||
+        !slashState) return;
+    if (slashWritePlan(slashState.open,
+        slashState.pending).update) slashUpdate();
   }
   function slashUpdate() {
     var input = $("chat-input");
@@ -23770,11 +23815,13 @@ function pickRemoveConfirmText(item) {
     slashState.info = info;
     var seq = ++slashState.seq;
     clearTimeout(slashState.timer);
+    slashState.pending = true;
     slashState.timer = setTimeout(function () {
       api("/console/commands?q=" +
           encodeURIComponent(info.query) + "&limit=8")
         .then(function (d) {
           if (seq !== slashState.seq) return;
+          slashState.pending = false;
           slashState.items = cleanSlashCommands(d && d.commands);
           slashState.active = slashState.items.length ? 0 : -1;
           if (slashState.items.length) slashRender("");
@@ -23783,6 +23830,7 @@ function pickRemoveConfirmText(item) {
         })
         .catch(function () {
           if (seq !== slashState.seq) return;
+          slashState.pending = false;
           slashState.items = []; slashState.active = -1;
           slashRender("Command suggestions unavailable — " +
             "typing and sending still work.");
@@ -23888,6 +23936,7 @@ function pickRemoveConfirmText(item) {
     input.focus();
     try { input.setSelectionRange(done.caret, done.caret); }
     catch (err) { /* caret is best-effort */ }
+    slashComposerWritten();
   }
   function emojiSetOpen(open, refocus) {
     emojiState.open = open;
