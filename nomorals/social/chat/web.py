@@ -28533,13 +28533,21 @@ class WebAdapter(ChatAdapter):
                         "epoch": self._transcript_epoch}
             known = {e["id"] for e in self._transcript}
             by_id = {e["id"]: e for e in self._transcript}
-            # Ids still referenced by mark records or by
-            # pending/delivered quote copies are reserved:
-            # their target aged out (a retained target is a
-            # duplicate above), and those copies rebuild by
-            # id, so an imported entry under the same id
-            # would sell its words as the marked/quoted
-            # original. An unreferenced aged-out id still
+            # Ids still referenced by mark records, by
+            # pending/delivered quote copies, by a retained
+            # or updated entry's reply-quote history, or by
+            # a synced undelivered item's quote_id are
+            # reserved: their target aged out (a retained
+            # target is a duplicate above), and those
+            # references resolve by id, so an imported entry
+            # under the same id would sell its words as the
+            # marked/quoted original. The send-id namespace
+            # is reserved too: a scheduled id doubles as its
+            # delivered client_id, and queued/undelivered/
+            # delivered/cancelled/resolved/in-flight client
+            # ids name sends, not transcript entries — an
+            # import claiming one squats that send's
+            # identity. An unreferenced aged-out id still
             # imports as legacy restore.
             reserved = {
                 str(r.get("id") or "")
@@ -28547,6 +28555,7 @@ class WebAdapter(ChatAdapter):
                           + self._reactions
                           + self._reminders)}
             for item in self._scheduled:
+                reserved.add(str(item.get("id") or ""))
                 quote = item.get("quote")
                 if isinstance(quote, dict):
                     reserved.add(str(quote.get("id") or ""))
@@ -28557,9 +28566,29 @@ class WebAdapter(ChatAdapter):
                     str(held["quote"].get("id") or ""))
             for rec in self._delivered:
                 reserved.add(str(rec.get("entry_id") or ""))
+                reserved.add(str(rec.get("client_id") or ""))
                 quote = rec.get("quote")
                 if isinstance(quote, dict):
                     reserved.add(str(quote.get("id") or ""))
+            for entry in self._transcript:
+                quote = entry.get("quote")
+                if isinstance(quote, dict):
+                    reserved.add(str(quote.get("id") or ""))
+            for update in self._transcript_updates:
+                quote = update["entry"].get("quote")
+                if isinstance(quote, dict):
+                    reserved.add(str(quote.get("id") or ""))
+            for item in self._undelivered_items:
+                reserved.add(
+                    str(item.get("client_id") or ""))
+                reserved.add(
+                    str(item.get("quote_id") or ""))
+            for item in self._outbox_items:
+                reserved.add(
+                    str(item.get("client_id") or ""))
+            reserved.update(self._outbox_cancelled)
+            reserved.update(self._undelivered_resolved)
+            reserved.update(self._send_claims)
             reserved.discard("")
             for raw_entry in raw_entries:
                 entry = _clean_transcript_entry(raw_entry)
