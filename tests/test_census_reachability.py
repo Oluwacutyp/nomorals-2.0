@@ -33,8 +33,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # tests/registry_census.py so a pin edit there without a
 # reachability re-check fails here.
 EXPECTED_TOOL_CENSUS = 1223
-EXPECTED_CONTROL_CENSUS = 1367  # +7 peaceport doors; prior pin stale by 1 (measured 1360 pre-lane)
-EXPECTED_PUBLIC_CENSUS = 883  # measured; prior pin stale by 1
+EXPECTED_CONTROL_CENSUS = 1369  # +7 peaceport doors; prior pin stale by 1 (measured 1360 pre-lane)
+EXPECTED_PUBLIC_CENSUS = 884  # measured; prior pin stale by 1
 EXPECTED_SURFACES = 13
 EXPECTED_MEDIA_PY = 549  # +director/vidprompt.py +director/promptgallery.py +director/talkthrough.py
 SIGNED_CALLBACK_LIMIT = 47

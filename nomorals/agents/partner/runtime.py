@@ -18467,6 +18467,9 @@ class PartnerRuntime(
                                       message=message)
         if kind == "novel":
             return self._control_novel(tail=command.tail or arg, chat_key=chat_key)
+        if kind == "orisha":
+            return self._control_orisha(command.tail or arg,
+                                        message=message)
         if kind in {"wisdom", "wis"}:
             # WisdomKeeper: /wisdom and its /wis alias share one handler.
             return self._control_wisdom(command.tail or arg, chat_key=chat_key,

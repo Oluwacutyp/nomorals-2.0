@@ -62,6 +62,21 @@ class RuntimeWisdomMixin:
             _log.warning("wisdom incoming routing failed", exc_info=True)
             return None
 
+    # ── /orisha ───────────────────────────────────────────────────────
+    def _control_orisha(self, tail: str, *, message: object = None) -> str:
+        """Yoruba tradition department; per-sender personal state."""
+        from ...wisdom.orisha import OrishaStore, render_orisha
+
+        sender = ""
+        if message is not None:
+            sender = str(getattr(message, "sender", "") or "")
+        settings = getattr(self.context, "settings", None)
+        home = getattr(settings, "home_path", None)
+        store = OrishaStore(
+            (home / "orisha.json") if home else None)
+        return render_orisha(tail, user=sender or "owner",
+                             store=store)
+
     # ── /wisdom ───────────────────────────────────────────────────────
     def _control_wisdom(self, tail: str, *, chat_key: str,
                         message: object = None) -> str:

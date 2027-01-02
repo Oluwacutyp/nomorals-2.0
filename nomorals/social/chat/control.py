@@ -513,6 +513,7 @@ PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
     "attp", "take", "lyrics", "antiflood",
     "alive", "ssweb", "tldr", "emojimix", "open", "close",
     "crypto", "forex", "goldprice", "xauusd", "portfolio",
+    "oriki", "ofo", "ifa", "ase", "egun", "koyoruba",
 } | ANTI_LOCK_DOORS.keys() | GSETTINGS_DOORS.keys())
 
 
@@ -682,6 +683,9 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         return "lock", "all"
     if kind == "open":
         return "unlock", "all"
+    # Orisha doors: Peace spellings onto the one department.
+    if kind in ("oriki", "ofo", "ifa", "ase", "egun", "koyoruba"):
+        return "orisha", f"{kind} {tail}".strip()
     # Trading-desk doors (owner found crypto/portfolio/FX
     # buried on Peace; Devon had the organs — /fx rates,
     # /trade positions — with no doors under the words people
@@ -806,7 +810,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "help", "ping", "search", "alternatives", "compute", "soundtrack", "soundscape", "evidence", "consensus", "papergraph", "scholar", "readpaper", "devask", "explain", "regex", "fmt", "news", "translate", "tl", "book", "books", "novel", "music", "play", "video", "podcast",
     "map-route", "headline", "teardown", "movie",
     "tts", "stt", "look", "image", "lens", "decode", "dns", "whois",
-    "cipher", "wisdom", "think",
+    "cipher", "wisdom", "orisha", "think",
     "rules", "member", "lookup", "getpp", "glog", "gsettings", "settings", "strikes",
     "setlog", "unsetlog", "log", "nolog", "lock", "unlock",
     "locks",
@@ -1427,6 +1431,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "novel": (0, None),      # /novel follow <url|title> | list | read <slug> [ch] | continue <slug> [n]
     # WisdomKeeper: esoteric corpus Q&A, history timeline, guided practice
     "wisdom": (0, None),     # /wisdom ask <q> | practice list|<id>|stop | timeline [t] | compare <t> | status
+    "orisha": (0, None),     # /orisha [name|bond <name>|oriki|ofo|ifa|ase|egun|koyoruba] — Yoruba tradition department
     "wis": (0, None),        # alias of /wisdom
     # Universal Decoder: identify + decode anything, send binary results
     "decode": (0, None),     # /decode <data> | /decode file:<path> | /decode hash <digest>
@@ -2796,6 +2801,7 @@ _HELP_TEXT = "\n".join(
         "  /wisdom traditions [tradition]         what each tradition is + its works",
         "  /wisdom seeds                          every seed source + its works",
         "  /wisdom timeline [tradition] [n] | /wisdom compare <topic> | /wisdom status",
+        "  /orisha [name] · /oriki <name> · /ofo · /ifa · /ase · /egun · /koyoruba — Yoruba tradition, living",
         "  /wisdom oral submit <id> [--lang L] [--pack P] — then the transcript",
         "  /wisdom oral verify <id> | ingest <id> | list | read <id>",
         "  — decode & crypto —",
@@ -5604,6 +5610,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                       "/wisdom status",
              "example": "/wisdom practice box-breathing",
              "related": "/search (general research)"},
+    "orisha": {"what": "Yoruba tradition as a living department: the twelve Orisha with domains, colours, greetings and praise; the four-day ose cycle decides whose day it is; oriki (praise), ofo (incantation form taught as learning examples, never fabricated scripture), Ifa explained with a personal journal, ase (today's spoken word), egun (ancestor remembrance you keep), a Ko Yoruba tutor, and a patron bond that follows you. Every Orisha opens a Devon door (Ogun to /code, Osun to /play). Doors: /oriki /ofo /ifa /ase /egun /koyoruba.",
+            "usage": "/orisha [name] · /orisha bond <name> · /oriki <name> · /ofo [name] · /ifa [journal <entry>] · /ase · /egun [add <name>] · /koyoruba",
+            "example": "/orisha shango",
+            "related": "/wisdom · /memories · /family"},
     "wis": {"what": "alias of /wisdom.",
             "usage": "/wis <verb…> — same as /wisdom",
             "example": "/wis ask kundalini breathing",
@@ -9402,7 +9412,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                            "searchhist", "research", "news", "osint",
                            "dns", "scan", "audit", "whois", "ports",
                            "brief", "competitor", "aeo", "alternatives", "compute", "soundtrack", "soundscape", "evidence", "consensus", "papergraph", "scholar", "readpaper", "devask", "explain", "regex", "fmt"]),
-    ("wisdom keeper — corpus · history · practice", ["wisdom", "wis"]),
+    ("wisdom keeper — corpus · history · practice", ["wisdom", "wis", "orisha"]),
     ("building for real", ["code", "py", "devon", "general", "swarm", "task", "gen",
                            "data", "evolve", "upgrade", "arena", "trial",
                            "identity", "book", "books", "features",
@@ -9705,7 +9715,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "news", "osint", "dns", "scan", "audit", "whois", "ports",
       "brief", "competitor", "aeo", "alternatives", "compute", "soundtrack", "soundscape", "evidence", "consensus", "papergraph", "scholar", "readpaper", "devask", "explain", "regex", "fmt"]),
     ("wisdom keeper — corpus · history · practice",
-     ["wisdom", "wis"]),
+     ["wisdom", "wis", "orisha"]),
     ("building for real — code & missions",
      ["code", "py", "devon", "general", "swarm", "task", "gen", "data", "evolve",
       "upgrade", "arena", "trial", "identity", "book", "exec", "apps", "fix", "structure",
@@ -10846,6 +10856,7 @@ LIST_ONELINERS: dict[str, str] = {
     "menu": "alias of /list — every executable command, categorized",
     "wis": "alias of /wisdom",
     "wisdom": "WisdomKeeper: ask the esoteric corpus (answer + provenance), browse the history timeline, or run a guided breathing session",
+    "orisha": "Yoruba tradition living: twelve Orisha, ose day, oriki/ofo/ifa/ase/egun, Ko Yoruba tutor, patron bond — /orisha [name]",
 }
 
 
