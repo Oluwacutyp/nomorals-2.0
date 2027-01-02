@@ -24,7 +24,15 @@ sharpens:
   ``owner`` consent and travels freely.
 * **Expiry tombstones.** A TTL'd entry dies on schedule — lazily on
   read and via ``sweep`` — file removed, tombstone kept so the
-  timeline stays honest about what was there.
+  timeline stays honest about what was there. TTL arms per kind at
+  arrival: ``NM_MEDIAVAULT_TTL_<KIND>_DAYS`` (0 = keep forever)
+  over the ``NM_MEDIAVAULT_TTL_DAYS`` fallback; unset = no expiry,
+  and arming a TTL never retroactively kills vaulted media.
+* **Bulk consent by sender is a standing rule.** Grant-all /
+  decline-all flips every live entry from that sender (owner media
+  and tombstones untouched) and future arrivals inherit it until
+  the rule is cleared — consent decided once per person, not
+  per file.
 * **Dedupe by content.** The same bytes vaulted twice are one entry
   (sha256), however many chats forwarded them.
 * **Quota evicts soft, pins are keeps.** ``NM_MEDIAVAULT_QUOTA_MB``
@@ -120,7 +128,12 @@ class MediaVaultStore:
     def __init__(self, db_path: str | None = None,
                  vault_dir: str | None = None,
                  now_fn: Callable[[], float] = time.time,
-                 quota_bytes: int | None = None):
+                 quota_bytes: int | None = None,
+                 ttl_days_by_kind: dict | None = None):
+        # None = NM_MEDIAVAULT_TTL_<KIND>_DAYS env over the
+        # NM_MEDIAVAULT_TTL_DAYS fallback (unset/0 = no expiry);
+        # a dict pins per-kind TTL days programmatically.
+        self._ttl_by_kind = ttl_days_by_kind
         # None = NM_MEDIAVAULT_QUOTA_MB env (unset/0 = unlimited:
         # no artificial cap by default, the owner arms it for a
         # small-disk box); an int pins the quota programmatically.
@@ -147,6 +160,11 @@ class MediaVaultStore:
                 conn.execute(
                     "ALTER TABLE mediavault ADD COLUMN "
                     "pinned INTEGER DEFAULT 0")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS "
+                "mediavault_sender_consent ("
+                "sender TEXT PRIMARY KEY COLLATE NOCASE, "
+                "consent TEXT, updated_at REAL)")
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path)
@@ -211,7 +229,11 @@ class MediaVaultStore:
             shutil.copyfile(file_path, vault_path)
             size = os.path.getsize(vault_path)
         if not consent:
-            consent = "owner" if sender_is_owner else "pending"
+            consent = ("owner" if sender_is_owner
+                       else self.sender_consent(sender)
+                       or "pending")
+        if ttl_days is None:
+            ttl_days = self._ttl_days(kind)
         expires = now + ttl_days * 86400 if ttl_days else 0.0
         entry = self._insert(
             entry_id=entry_id, kind=kind, chat_key=chat_key,
@@ -330,6 +352,9 @@ class MediaVaultStore:
                 "tombstones": tombs, "pending_consent": pending,
                 "pinned": pinned,
                 "expiring_7d": len(self.expiring(days=7)),
+                "ttl_days": self.ttl_report(),
+                "sender_consent_rules": len(
+                    self.sender_consent_rules()),
                 **self._quota_fields(
                     sum(r["b"] for r in live))}
 
@@ -422,6 +447,100 @@ class MediaVaultStore:
             conn.execute("UPDATE mediavault SET consent=? "
                          "WHERE id=?", (consent, entry["id"]))
         return self.get(entry["id"])
+
+    # ── bulk consent by sender + per-kind TTL ───────────────────
+
+    def sender_consent(self, sender: str) -> str:
+        """Standing consent rule for a sender, or "" if none."""
+        if not (sender or "").strip():
+            return ""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT consent FROM mediavault_sender_consent "
+                "WHERE sender=? COLLATE NOCASE",
+                (sender.strip(),)).fetchone()
+        return row["consent"] if row else ""
+
+    def sender_consent_rules(self) -> list[dict]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT sender, consent, updated_at FROM "
+                "mediavault_sender_consent ORDER BY sender"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_consent_by_sender(self, sender: str,
+                              consent: str) -> dict:
+        """Bulk grant/decline: flip every live non-owner entry
+        from this sender and arm the standing rule so future
+        arrivals inherit it. Tombstones never resurrect; owner
+        media is never re-consented by a bulk door."""
+        if consent not in ("granted", "declined"):
+            raise VaultRefused(
+                f"bulk consent is granted/declined, not "
+                f"{consent!r}")
+        sender = (sender or "").strip()
+        if not sender:
+            raise VaultRefused("bulk consent needs a sender")
+        self.sweep()
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE mediavault SET consent=? WHERE "
+                "state='live' AND consent<>'owner' AND "
+                "LOWER(sender)=LOWER(?) AND consent<>?",
+                (consent, sender, consent))
+            changed = cur.rowcount
+            total = conn.execute(
+                "SELECT COUNT(*) n FROM mediavault WHERE "
+                "state='live' AND consent<>'owner' AND "
+                "LOWER(sender)=LOWER(?)",
+                (sender,)).fetchone()["n"]
+            conn.execute(
+                "INSERT INTO mediavault_sender_consent "
+                "(sender, consent, updated_at) VALUES (?,?,?) "
+                "ON CONFLICT(sender) DO UPDATE SET "
+                "consent=excluded.consent, "
+                "updated_at=excluded.updated_at",
+                (sender, consent, self._now()))
+        return {"sender": sender, "consent": consent,
+                "changed": changed, "live": total,
+                "already": total - changed}
+
+    def clear_sender_consent(self, sender: str) -> bool:
+        """Drop the standing rule; existing entries keep the
+        consent they already carry."""
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM mediavault_sender_consent WHERE "
+                "sender=? COLLATE NOCASE",
+                ((sender or "").strip(),))
+        return cur.rowcount > 0
+
+    def _ttl_days(self, kind: str) -> float:
+        """Armed TTL days for a kind at arrival. Per-kind env
+        NM_MEDIAVAULT_TTL_<KIND>_DAYS wins (0 = keep forever,
+        junk falls through); NM_MEDIAVAULT_TTL_DAYS is the
+        fallback; unset everywhere = 0, no expiry — no
+        artificial death by default."""
+        if self._ttl_by_kind is not None:
+            try:
+                return max(0.0, float(
+                    self._ttl_by_kind.get(kind, 0) or 0))
+            except (TypeError, ValueError):
+                return 0.0
+        for key in (f"NM_MEDIAVAULT_TTL_{kind.upper()}_DAYS",
+                    "NM_MEDIAVAULT_TTL_DAYS"):
+            raw = os.environ.get(key, "").strip()
+            if not raw:
+                continue
+            try:
+                return max(0.0, float(raw))
+            except ValueError:
+                continue
+        return 0.0
+
+    def ttl_report(self) -> dict[str, float]:
+        return {kind: self._ttl_days(kind) for kind in KINDS}
 
     def note_transcript(self, entry_id: str, text: str) -> dict:
         entry = self.get(entry_id)
@@ -981,7 +1100,13 @@ def _usage() -> str:
         "`/mediavault thread <id>` (pinned = kept, never "
         "expires)\n"
         "• Expiring soon: `/mediavault expiring`\n"
-        "• Pending consent: `/mediavault consent`\n"
+        "• Pending consent: `/mediavault consent` · bulk: "
+        "`/mediavault grant-all <sender>` / `decline-all "
+        "<sender>` (standing rule, future arrivals inherit; "
+        "`consent-clear <sender>` drops it)\n"
+        "• Expiry per kind: `/mediavault ttl` "
+        "(NM_MEDIAVAULT_TTL_<KIND>_DAYS, 0 = keep forever; "
+        "unset = no expiry)\n"
         "• Disk quota: `/mediavault quota` "
         "(NM_MEDIAVAULT_QUOTA_MB caps live bytes; pinned "
         "never evicts)\n"
@@ -1092,6 +1217,56 @@ def control_mediavault(tail: str = "", context: Any = None, *,
                 lines.append(f"📝 {entry['transcript'][:300]}")
             lines += _buttons(entry)
             return "\n".join(lines)
+        if verb in ("grant-all", "decline-all"):
+            if not rest:
+                return f"usage: /mediavault {verb} <sender>"
+            rep_b = s.set_consent_by_sender(
+                rest, "granted" if verb == "grant-all"
+                else "declined")
+            return (f"{'✅' if verb == 'grant-all' else '⛔'} "
+                    f"consent {rep_b['consent']} for "
+                    f"{rep_b['sender']}: {rep_b['changed']} "
+                    f"entr"
+                    + ("y" if rep_b["changed"] == 1 else "ies")
+                    + f" flipped ({rep_b['live']} live from "
+                    "them; owner media and tombstones "
+                    "untouched). Future arrivals from "
+                    f"{rep_b['sender']} inherit this until "
+                    f"`/mediavault consent-clear "
+                    f"{rep_b['sender']}`.\n"
+                    "• Waiting on consent: "
+                    "`/mediavault consent`")
+        if verb == "consent-clear":
+            if not rest:
+                return "usage: /mediavault consent-clear <sender>"
+            had = s.clear_sender_consent(rest)
+            return (f"consent rule for {rest} cleared — "
+                    "existing entries keep their consent, new "
+                    "arrivals start pending again."
+                    if had else
+                    f"no standing consent rule for {rest} — "
+                    "nothing to clear.")
+        if verb == "ttl":
+            ttls = s.ttl_report()
+            lines = ["⏳ MediaVault expiry per kind (armed at "
+                     "arrival; pinned highlights never "
+                     "expire):", ""]
+            for kind in KINDS:
+                days = ttls[kind]
+                lines.append(
+                    f"{_KIND_ICON.get(kind, '📦')} {kind}: "
+                    + (f"{days:g} days "
+                       f"(NM_MEDIAVAULT_TTL_{kind.upper()}"
+                       "_DAYS)" if days else
+                       "kept forever (no TTL armed)"))
+            lines += ["",
+                      "Arm one: NM_MEDIAVAULT_TTL_VOICE_DAYS=7 "
+                      "· all kinds: NM_MEDIAVAULT_TTL_DAYS=30 "
+                      "· per-kind 0 keeps that kind forever. "
+                      "Arming never retroactively expires "
+                      "what is already vaulted.",
+                      "• Expiring soon: `/mediavault expiring`"]
+            return "\n".join(lines)
         if verb in ("grant", "decline"):
             entry = s.set_consent(
                 rest.split()[0],
@@ -1114,6 +1289,23 @@ def control_mediavault(tail: str = "", context: Any = None, *,
                 lines.append(
                     f"• Refuse travel: `/mediavault decline "
                     f"{row['id']}`")
+            senders = sorted({r["sender"] for r in rows
+                              if r["sender"]})
+            if senders:
+                lines += ["", "decide once per sender "
+                          "(future arrivals inherit):"]
+                for sender in senders:
+                    lines.append(
+                        f"• Allow all from {sender}: "
+                        f"`/mediavault grant-all {sender}`")
+                    lines.append(
+                        f"• Refuse all from {sender}: "
+                        f"`/mediavault decline-all {sender}`")
+            rules = s.sender_consent_rules()
+            if rules:
+                lines += ["", "standing rules: " + ", ".join(
+                    f"{r['sender']}={r['consent']}"
+                    for r in rules)]
             return "\n".join(lines)
         if verb == "note":
             bits = rest.split(None, 1)
@@ -1278,9 +1470,15 @@ def control_mediavault(tail: str = "", context: Any = None, *,
                        if st["quota_bytes"] else
                        " Quota: unlimited "
                        "(NM_MEDIAVAULT_QUOTA_MB arms a cap).")
+                    + (" TTL armed: " + ", ".join(
+                        f"{k} {v:g}d" for k, v in
+                        st["ttl_days"].items() if v) + "."
+                       if any(st["ttl_days"].values()) else
+                       " No TTL armed (kept forever).")
                     + "\n• Pin before it goes: "
                     "`/mediavault expiring` · Disk: "
-                    "`/mediavault quota`")
+                    "`/mediavault quota` · Expiry: "
+                    "`/mediavault ttl`")
         return _usage()
     except VaultRefused as exc:
         return f"🗄️ vault refused: {exc}."

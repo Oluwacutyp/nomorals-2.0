@@ -690,3 +690,100 @@ def test_quota_refusal_evicts_nothing(tmp_path):
     assert s.get(pending["id"])["state"] == "live"
     assert os.path.exists(pending["vault_path"])
     assert s.get(kept["id"])["state"] == "live"
+
+
+def test_bulk_consent_by_sender_standing_rule(store, tmp_path):
+    a1 = store.record(kind="voice", chat_key="tg:1", sender="Ada",
+                      file_path=_file(tmp_path, "a1.ogg", b"a1"))
+    a2 = store.record(kind="photo", chat_key="tg:2", sender="ada",
+                      file_path=_file(tmp_path, "a2.jpg", b"a2"))
+    bo = store.record(kind="photo", chat_key="tg:1", sender="Bo",
+                      file_path=_file(tmp_path, "b.jpg", b"bo"))
+    own = store.record(kind="photo", chat_key="tg:1", sender="Ada",
+                       sender_is_owner=True,
+                       file_path=_file(tmp_path, "o.jpg", b"own"))
+    gone = store.record(kind="photo", chat_key="tg:1", sender="Ada",
+                        file_path=_file(tmp_path, "g.jpg", b"gone"))
+    store.forget(gone["id"])
+    out = control_mediavault("grant-all Ada", store=store)
+    assert "2" in out and "Ada" in out
+    assert store.get(a1["id"])["consent"] == "granted"
+    assert store.get(a2["id"])["consent"] == "granted"
+    assert store.get(bo["id"])["consent"] == "pending"
+    assert store.get(own["id"])["consent"] == "owner"
+    assert store.get(gone["id"])["state"] == "tombstone"
+    # Standing rule: future Ada arrivals inherit, Bo still pending.
+    a3 = store.record(kind="video", chat_key="tg:3", sender="ADA",
+                      file_path=_file(tmp_path, "a3.mp4", b"a3"))
+    assert a3["consent"] == "granted"
+    # Decline-all flips live + future; resend blocked everywhere.
+    out = control_mediavault("decline-all ada", store=store)
+    assert "3" in out
+    assert not store.resend_plan(a1["id"])["ok"]
+    a4 = store.record(kind="gif", chat_key="tg:1", sender="Ada",
+                      file_path=_file(tmp_path, "a4.gif", b"a4"))
+    assert a4["consent"] == "declined"
+    # Clearing the rule stops inheritance, entries unchanged.
+    out = control_mediavault("consent-clear Ada", store=store)
+    assert "cleared" in out
+    a5 = store.record(kind="gif", chat_key="tg:1", sender="Ada",
+                      file_path=_file(tmp_path, "a5.gif", b"a5"))
+    assert a5["consent"] == "pending"
+    assert store.get(a4["id"])["consent"] == "declined"
+    # Consent list groups pending by sender with bulk doors.
+    out = control_mediavault("consent", store=store)
+    assert "/mediavault grant-all Bo" in out
+    assert "/mediavault decline-all Ada" in out
+
+
+def test_per_kind_ttl_env(store, tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_MEDIAVAULT_TTL_DAYS", "30")
+    monkeypatch.setenv("NM_MEDIAVAULT_TTL_VOICE_DAYS", "7")
+    monkeypatch.setenv("NM_MEDIAVAULT_TTL_PHOTO_DAYS", "0")
+    monkeypatch.setenv("NM_MEDIAVAULT_TTL_VIDEO_DAYS", "junk")
+    now = store.clock[0]
+    v = store.record(kind="voice", chat_key="tg:1", sender="Ada",
+                     file_path=_file(tmp_path, "v.ogg", b"v"))
+    assert v["expires_at"] == now + 7 * 86400
+    p = store.record(kind="photo", chat_key="tg:1", sender="Ada",
+                     file_path=_file(tmp_path, "p.jpg", b"p"))
+    assert p["expires_at"] == 0.0  # per-kind 0 = keep forever
+    d = store.record(kind="document", chat_key="tg:1", sender="Ada",
+                     file_path=_file(tmp_path, "d.pdf", b"d"))
+    assert d["expires_at"] == now + 30 * 86400  # global fallback
+    vid = store.record(kind="video", chat_key="tg:1", sender="Ada",
+                       file_path=_file(tmp_path, "x.mp4", b"x"))
+    assert vid["expires_at"] == now + 30 * 86400  # junk -> global
+    # Explicit ttl wins; explicit 0 means never, env notwithstanding.
+    e = store.record(kind="voice", chat_key="tg:1", sender="Ada",
+                     ttl_days=2,
+                     file_path=_file(tmp_path, "e.ogg", b"e"))
+    assert e["expires_at"] == now + 2 * 86400
+    n = store.record(kind="voice", chat_key="tg:1", sender="Ada",
+                     ttl_days=0,
+                     file_path=_file(tmp_path, "n.ogg", b"n"))
+    assert n["expires_at"] == 0.0
+    # Surface names armed TTLs; stats carries them.
+    out = control_mediavault("ttl", store=store)
+    assert "voice" in out and "7" in out and "photo" in out
+    assert "NM_MEDIAVAULT_TTL_VOICE_DAYS" in out
+    assert store.stats()["ttl_days"]["voice"] == 7
+    # Expiry still tombstones on schedule; pinned still kept.
+    store.clock[0] += 8 * 86400
+    assert store.get(v["id"])["state"] == "tombstone"
+    assert store.get(p["id"])["state"] == "live"
+
+
+def test_ttl_unset_is_no_expiry_and_not_retroactive(store, tmp_path,
+                                                     monkeypatch):
+    for k in ("NM_MEDIAVAULT_TTL_DAYS", "NM_MEDIAVAULT_TTL_VOICE_DAYS"):
+        monkeypatch.delenv(k, raising=False)
+    old = store.record(kind="voice", chat_key="tg:1", sender="Ada",
+                       file_path=_file(tmp_path, "o.ogg", b"o"))
+    assert old["expires_at"] == 0.0
+    monkeypatch.setenv("NM_MEDIAVAULT_TTL_VOICE_DAYS", "1")
+    store.clock[0] += 2 * 86400
+    # Arming TTL never retroactively kills what already vaulted.
+    assert store.get(old["id"])["state"] == "live"
+    out = control_mediavault("ttl", store=store)
+    assert "voice" in out
