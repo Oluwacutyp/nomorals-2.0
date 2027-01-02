@@ -17769,6 +17769,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
     var box = el("textarea", "chat-edit-box");
     box.value = restored ? restored.text : entry.text;
     box.setAttribute("aria-label", "Edit message");
+    box.setAttribute("enterkeyhint", "enter");
     box.setAttribute("data-edit-id", entry.id);
     openEditBoxes[entry.id] = {
       base: restored ? restored.base : entry.text,

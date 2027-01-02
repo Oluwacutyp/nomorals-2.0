@@ -69,7 +69,7 @@
       </div>
       <div class="chat-search-bar">
         <label class="visually-hidden" for="chat-search">Search transcript</label>
-        <input id="chat-search" type="search" placeholder="Search this transcript — text, captions, file names" autocomplete="off">
+        <input id="chat-search" type="search" placeholder="Search this transcript — text, captions, file names" autocomplete="off" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <button id="chat-search-prev" class="btn btn-ghost" type="button">Prev</button>
         <button id="chat-search-next" class="btn btn-ghost" type="button">Next</button>
         <button id="chat-search-clear" class="btn btn-ghost" type="button">Clear search</button>
@@ -85,7 +85,7 @@
         <span id="chat-search-status" class="field-hint" role="status"></span>
       </div>
       <div id="chat-pin-filters" hidden>
-        <input id="chat-pin-search" type="search" placeholder="Search pinned messages" aria-label="Search pinned messages">
+        <input id="chat-pin-search" type="search" placeholder="Search pinned messages" aria-label="Search pinned messages" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>From <select id="chat-pin-role" aria-label="Filter pinned by sender"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <label>Media <select id="chat-pin-media" aria-label="Filter pinned by media"><option value="all">All</option><option value="with">With media</option><option value="without">Without media</option></select></label>
         <span id="chat-pin-status" class="field-hint" role="status"></span>
@@ -93,7 +93,7 @@
       <div id="chat-pin-bar" class="chat-pin-bar" hidden aria-label="Pinned messages"></div>
       <button id="chat-saved-toggle" class="btn btn-ghost chat-saved-toggle" type="button" aria-expanded="false" aria-controls="chat-saved-bar">Saved (0) — show</button>
       <div id="chat-saved-filters" hidden>
-        <input id="chat-saved-search" type="search" placeholder="Search saved messages" aria-label="Search saved messages">
+        <input id="chat-saved-search" type="search" placeholder="Search saved messages" aria-label="Search saved messages" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>From <select id="chat-saved-role" aria-label="Filter saved by sender"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <label>Media <select id="chat-saved-media" aria-label="Filter saved by media"><option value="all">All</option><option value="with">With media</option><option value="without">Without media</option></select></label>
         <span id="chat-saved-status" class="field-hint" role="status"></span>
@@ -101,7 +101,7 @@
       <div id="chat-saved-bar" class="chat-saved-bar" hidden aria-label="Saved messages"></div>
       <button id="chat-remind-toggle" class="btn btn-ghost chat-remind-toggle" type="button" aria-expanded="false" aria-controls="chat-remind-bar">Reminders (0) — show</button>
       <div id="chat-remind-filters" hidden>
-        <input id="chat-remind-search" type="search" placeholder="Search pending reminders" aria-label="Search pending reminders">
+        <input id="chat-remind-search" type="search" placeholder="Search pending reminders" aria-label="Search pending reminders" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>From <select id="chat-remind-role" aria-label="Filter reminders by sender"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <label>Media <select id="chat-remind-media" aria-label="Filter reminders by media"><option value="all">All</option><option value="with">With media</option><option value="without">Without media</option></select></label>
         <span id="chat-remind-status" class="field-hint" role="status"></span>
@@ -119,14 +119,14 @@
       </div>
       <div id="chat-slash" class="chat-slash" hidden role="listbox" aria-label="Command suggestions"></div>
       <div id="chat-emoji" class="chat-emoji" hidden role="dialog" aria-label="Emoji picker">
-        <input id="chat-emoji-search" type="search" placeholder="Search emoji by name — try fire, love, party" aria-label="Search emoji" autocomplete="off">
+        <input id="chat-emoji-search" type="search" placeholder="Search emoji by name — try fire, love, party" aria-label="Search emoji" autocomplete="off" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <div id="chat-emoji-recent" class="chat-emoji-recent" aria-label="Recent emoji"></div>
         <div id="chat-emoji-grid" class="chat-emoji-grid" role="group" aria-label="Emoji"></div>
         <div id="chat-emoji-note" class="chat-emoji-note" role="status"></div>
       </div>
       <form id="chat-form" class="chat-form" autocomplete="off">
         <label class="visually-hidden" for="chat-input">Message to Devon</label>
-        <textarea id="chat-input" rows="2" placeholder="Say something to Devon… attach, paste or drop photos, files or voice notes too (Enter sends, Shift+Enter for a new line)" autocomplete="off"></textarea>
+        <textarea id="chat-input" rows="2" placeholder="Say something to Devon… attach, paste or drop photos, files or voice notes too (Enter sends, Shift+Enter for a new line)" autocomplete="off" enterkeyhint="send" autocapitalize="sentences"></textarea>
         <button id="chat-emoji-btn" class="btn btn-ghost" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-emoji" title="Insert emoji">😊 Emoji</button>
         <label class="btn btn-ghost" for="chat-attach">Attach</label>
         <input id="chat-attach" type="file" multiple hidden>
@@ -162,7 +162,7 @@
           <button id="chat-sched-btn" class="btn btn-ghost" type="button">Schedule</button>
           <span id="chat-sched-state" class="field-hint" role="status"></span>
           <div id="chat-sched-filters" hidden>
-            <input id="chat-sched-search" type="search" placeholder="Search pending scheduled messages" aria-label="Search pending scheduled messages">
+            <input id="chat-sched-search" type="search" placeholder="Search pending scheduled messages" aria-label="Search pending scheduled messages" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
             <label>When <select id="chat-sched-whenfilter" aria-label="Filter scheduled messages by time"><option value="all">Any time</option><option value="overdue">Overdue</option><option value="today">Today</option><option value="tomorrow">Tomorrow</option><option value="week">This week</option><option value="later">Later</option></select></label>
             <span id="chat-sched-status" role="status"></span>
           </div>
@@ -215,79 +215,79 @@
       </div>
       <div id="chat-links-bar" hidden aria-label="Links panel">
         <div id="chat-links-head" role="status"></div>
-        <input id="chat-links-search" type="search" placeholder="Search links in this window" aria-label="Search links">
+        <input id="chat-links-search" type="search" placeholder="Search links in this window" aria-label="Search links" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <div id="chat-links-list"></div>
         <button id="chat-links-close" class="btn btn-ghost" type="button">Close links</button>
       </div>
       <div id="chat-code-bar" hidden aria-label="Code snippets panel">
         <div id="chat-code-head" role="status"></div>
-        <input id="chat-code-search" type="search" placeholder="Search code in this window" aria-label="Search code snippets">
+        <input id="chat-code-search" type="search" placeholder="Search code in this window" aria-label="Search code snippets" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <div id="chat-code-list"></div>
         <button id="chat-code-close" class="btn btn-ghost" type="button">Close code</button>
       </div>
       <div id="chat-reactions-bar" hidden aria-label="Reactions panel">
         <div id="chat-reactions-head" role="status"></div>
-        <input id="chat-reactions-search" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages">
+        <input id="chat-reactions-search" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <div id="chat-reactions-list"></div>
         <button id="chat-reactions-close" class="btn btn-ghost" type="button">Close reactions</button>
       </div>
       <div id="chat-threads-bar" hidden aria-label="Threads panel">
         <div id="chat-threads-head" role="status"></div>
-        <input id="chat-threads-search" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads">
+        <input id="chat-threads-search" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <div id="chat-threads-list"></div>
         <button id="chat-threads-close" class="btn btn-ghost" type="button">Close threads</button>
       </div>
       <div id="chat-outbox-bar" hidden aria-label="Outbox panel">
         <div id="chat-outbox-head" role="status"></div>
-        <input id="chat-outbox-search" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages">
+        <input id="chat-outbox-search" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <button id="chat-outbox-retry" class="btn btn-ghost" type="button">Retry now</button>
         <div id="chat-outbox-list"></div>
         <button id="chat-outbox-close" class="btn btn-ghost" type="button">Close outbox</button>
       </div>
       <div id="chat-undelivered-bar" hidden aria-label="Undelivered panel">
         <div id="chat-undelivered-head" role="status"></div>
-        <input id="chat-undelivered-search" type="search" placeholder="Search undelivered messages" aria-label="Search undelivered messages">
+        <input id="chat-undelivered-search" type="search" placeholder="Search undelivered messages" aria-label="Search undelivered messages" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <div id="chat-undelivered-list"></div>
         <button id="chat-undelivered-close" class="btn btn-ghost" type="button">Close undelivered</button>
       </div>
       <div id="chat-edited-bar" hidden aria-label="Edited and deleted panel">
         <div id="chat-edited-head" role="status"></div>
-        <input id="chat-edited-search" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages">
+        <input id="chat-edited-search" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Show <select id="chat-edited-filter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label>
         <div id="chat-edited-list"></div>
         <button id="chat-edited-close" class="btn btn-ghost" type="button">Close edited &amp; deleted</button>
       </div>
       <div id="chat-quoted-bar" hidden aria-label="Quoted panel">
         <div id="chat-quoted-head" role="status"></div>
-        <input id="chat-quoted-search" type="search" placeholder="Search quoted replies in this window" aria-label="Search quoted replies">
+        <input id="chat-quoted-search" type="search" placeholder="Search quoted replies in this window" aria-label="Search quoted replies" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Show <select id="chat-quoted-filter" aria-label="Quoted parent filter"><option value="all">All quoted</option><option value="in-window">Quoted in this window</option><option value="outside">Quoted not in this window</option></select></label>
         <div id="chat-quoted-list"></div>
         <button id="chat-quoted-close" class="btn btn-ghost" type="button">Close quoted</button>
       </div>
       <div id="chat-voice-bar" hidden aria-label="Voice panel">
         <div id="chat-voice-head" role="status"></div>
-        <input id="chat-voice-search" type="search" placeholder="Search voice and audio in this window" aria-label="Search voice and audio">
+        <input id="chat-voice-search" type="search" placeholder="Search voice and audio in this window" aria-label="Search voice and audio" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Show <select id="chat-voice-filter" aria-label="Voice filter"><option value="all">All voice and audio</option><option value="voice">Voice notes</option><option value="audio">Other audio</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <div id="chat-voice-list"></div>
         <button id="chat-voice-close" class="btn btn-ghost" type="button">Close voice</button>
       </div>
       <div id="chat-documents-bar" hidden aria-label="Documents panel">
         <div id="chat-documents-head" role="status"></div>
-        <input id="chat-documents-search" type="search" placeholder="Search documents in this window" aria-label="Search documents">
+        <input id="chat-documents-search" type="search" placeholder="Search documents in this window" aria-label="Search documents" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Show <select id="chat-documents-filter" aria-label="Documents filter"><option value="all">All documents</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <div id="chat-documents-list"></div>
         <button id="chat-documents-close" class="btn btn-ghost" type="button">Close documents</button>
       </div>
       <div id="chat-images-bar" hidden aria-label="Images panel">
         <div id="chat-images-head" role="status"></div>
-        <input id="chat-images-search" type="search" placeholder="Search images in this window" aria-label="Search images">
+        <input id="chat-images-search" type="search" placeholder="Search images in this window" aria-label="Search images" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Show <select id="chat-images-filter" aria-label="Images filter"><option value="all">All images</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <div id="chat-images-list"></div>
         <button id="chat-images-close" class="btn btn-ghost" type="button">Close images</button>
       </div>
       <div id="chat-video-bar" hidden aria-label="Video panel">
         <div id="chat-video-head" role="status"></div>
-        <input id="chat-video-search" type="search" placeholder="Search videos in this window" aria-label="Search videos">
+        <input id="chat-video-search" type="search" placeholder="Search videos in this window" aria-label="Search videos" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Show <select id="chat-video-filter" aria-label="Video filter"><option value="all">All videos</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <div id="chat-video-list"></div>
         <button id="chat-video-close" class="btn btn-ghost" type="button">Close video</button>
@@ -295,7 +295,7 @@
       <div id="chat-attachments-bar" hidden aria-label="Attachments overview">
         <div id="chat-attachments-head" role="status"></div>
         <div id="chat-attachments-latest"></div>
-        <input id="chat-attachments-search" type="search" placeholder="Search all attachments in this window" aria-label="Search attachments">
+        <input id="chat-attachments-search" type="search" placeholder="Search all attachments in this window" aria-label="Search attachments" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Kind <select id="chat-attachments-kind" aria-label="Attachment kind filter"><option value="all">All kinds</option><option value="image">Images</option><option value="audio">Audio</option><option value="voice">Voice notes</option><option value="video">Video</option><option value="document">Documents</option></select></label>
         <label>From <select id="chat-attachments-sender" aria-label="Attachment sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <div id="chat-attachments-list"></div>
@@ -304,7 +304,7 @@
       <div id="chat-activity-bar" hidden aria-label="Activity overview">
         <div id="chat-activity-head" role="status"></div>
         <div id="chat-activity-latest"></div>
-        <input id="chat-activity-search" type="search" placeholder="Search recent activity in this window" aria-label="Search activity">
+        <input id="chat-activity-search" type="search" placeholder="Search recent activity in this window" aria-label="Search activity" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Day <select id="chat-activity-day" aria-label="Activity day filter"><option value="all">All days</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="earlier">Earlier</option><option value="future">Future-dated</option><option value="notime">No recorded time</option></select></label>
         <label>From <select id="chat-activity-sender" aria-label="Activity sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <div id="chat-activity-list"></div>
@@ -312,35 +312,35 @@
       </div>
       <div id="chat-pending-bar" hidden aria-label="Pending overview">
         <div id="chat-pending-head" role="status"></div>
-        <input id="chat-pending-search" type="search" placeholder="Search everything pending" aria-label="Search pending">
+        <input id="chat-pending-search" type="search" placeholder="Search everything pending" aria-label="Search pending" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Kind <select id="chat-pending-kind" aria-label="Pending kind filter"><option value="all">All pending</option><option value="scheduled">Scheduled</option><option value="reminder">Reminders</option><option value="queued">Queued</option><option value="undelivered">Undelivered</option></select></label>
         <div id="chat-pending-list"></div>
         <button id="chat-pending-close" class="btn btn-ghost" type="button">Close pending</button>
       </div>
       <div id="chat-marks-bar" hidden aria-label="Marks overview">
         <div id="chat-marks-head" role="status"></div>
-        <input id="chat-marks-search" type="search" placeholder="Search saved, pinned and reacted messages" aria-label="Search marks">
+        <input id="chat-marks-search" type="search" placeholder="Search saved, pinned and reacted messages" aria-label="Search marks" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Kind <select id="chat-marks-kind" aria-label="Marks kind filter"><option value="all">All marks</option><option value="saved">Saved</option><option value="pinned">Pinned</option><option value="reaction">Reactions</option></select></label>
         <div id="chat-marks-list"></div>
         <button id="chat-marks-close" class="btn btn-ghost" type="button">Close marks</button>
       </div>
       <div id="chat-conversation-bar" hidden aria-label="Conversation overview">
         <div id="chat-conversation-head" role="status"></div>
-        <input id="chat-conversation-search" type="search" placeholder="Search threads, quoted replies and edited messages" aria-label="Search conversation">
+        <input id="chat-conversation-search" type="search" placeholder="Search threads, quoted replies and edited messages" aria-label="Search conversation" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Kind <select id="chat-conversation-kind" aria-label="Conversation kind filter"><option value="all">All conversation</option><option value="thread">Threads</option><option value="quoted">Quoted replies</option><option value="edited">Edited</option><option value="deleted">Deleted</option></select></label>
         <div id="chat-conversation-list"></div>
         <button id="chat-conversation-close" class="btn btn-ghost" type="button">Close conversation</button>
       </div>
       <div id="chat-content-bar" hidden aria-label="Content overview">
         <div id="chat-content-head" role="status"></div>
-        <input id="chat-content-search" type="search" placeholder="Search links, code and media" aria-label="Search content">
+        <input id="chat-content-search" type="search" placeholder="Search links, code and media" aria-label="Search content" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Kind <select id="chat-content-kind" aria-label="Content kind filter"><option value="all">All content</option><option value="link">Links</option><option value="code">Code</option><option value="media">Media</option></select></label>
         <div id="chat-content-list"></div>
         <button id="chat-content-close" class="btn btn-ghost" type="button">Close content</button>
       </div>
       <div id="chat-home-bar" hidden aria-label="Home overview">
         <div id="chat-home-head" role="status"></div>
-        <input id="chat-home-search" type="search" placeholder="Search home cards" aria-label="Search home">
+        <input id="chat-home-search" type="search" placeholder="Search home cards" aria-label="Search home" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>Scope <select id="chat-home-scope" aria-label="Home scope filter"><option value="all">All cards</option><option value="attention">Needs attention</option><option value="synced">Synced</option><option value="retained">Retained window</option><option value="browser">This browser</option></select></label>
         <div id="chat-home-list"></div>
         <button id="chat-home-close" class="btn btn-ghost" type="button">Close home</button>
@@ -351,7 +351,7 @@
       </div>
       <div id="chat-import-bar" hidden aria-label="Imported transcript preview">
         <div id="chat-import-status" role="status"></div>
-        <input id="chat-import-search" type="search" placeholder="Search within this preview" aria-label="Search within imported preview">
+        <input id="chat-import-search" type="search" placeholder="Search within this preview" aria-label="Search within imported preview" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
         <button id="chat-import-close" class="btn btn-ghost" type="button">Close preview</button>
         <div id="chat-import-list"></div>
       </div>
@@ -465,7 +465,7 @@
       </label>
       <label data-settings-section="token">API token
         <input id="set-token" type="password" autocomplete="current-password"
-               placeholder="Devon's API token (NM_API_TOKEN)">
+               placeholder="Devon's API token (NM_API_TOKEN)" enterkeyhint="done" autocapitalize="off" autocorrect="off" spellcheck="false">
         <span class="field-hint" id="set-token-hint">The owner token gives full control. Anyone holding it
         runs Devon — keep it to yourself and do not share this browser profile.</span>
       </label>
