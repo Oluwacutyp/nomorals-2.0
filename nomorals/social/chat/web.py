@@ -3083,6 +3083,173 @@ function wireOnePlay() {
   } catch (e) { return false; }
 }
 /* oneplay:end */
+/* mediasession:start - pure media-session logic,
+ * node-tested by extraction, identical in both
+ * UIs. Voice notes, audio and video played in
+ * both UIs, but nothing set the Media Session,
+ * so locking the phone or switching apps left
+ * no title, play/pause or seek on the lock
+ * screen or headset controls. The plan paints a
+ * generic Audio/Video title with artist Devon --
+ * never words, names or labels from the chat,
+ * so nothing private reaches the lock screen --
+ * plus playback state and clamped position.
+ * Lock-screen actions act on the player that
+ * last played; unsupported API or actions are
+ * guarded and never break playback. */
+function mediaSessionPlan(player) {
+  if (!player || typeof player !== "object") return null;
+  var tag = player.tagName;
+  if (tag !== "AUDIO" && tag !== "VIDEO") return null;
+  var position = null;
+  var duration = player.duration;
+  if (typeof duration === "number" &&
+      isFinite(duration) && duration > 0) {
+    var at = player.currentTime;
+    if (typeof at !== "number" || !isFinite(at) || at < 0) {
+      at = 0;
+    }
+    if (at > duration) at = duration;
+    var rate = player.playbackRate;
+    if (typeof rate !== "number" || !isFinite(rate) ||
+        rate <= 0) {
+      rate = 1;
+    }
+    position = {duration: duration, position: at,
+      playbackRate: rate};
+  }
+  return {title: tag === "VIDEO" ? "Video" : "Audio",
+    artist: "Devon",
+    playbackState: player.paused === false ?
+      "playing" : "paused",
+    position: position};
+}
+function mediaSeekPlan(at, duration, delta) {
+  if (typeof at !== "number" || !isFinite(at) ||
+      typeof duration !== "number" ||
+      !isFinite(duration) || duration <= 0 ||
+      typeof delta !== "number" || !isFinite(delta)) {
+    return null;
+  }
+  var next = at + delta;
+  if (next < 0) next = 0;
+  if (next > duration) next = duration;
+  return next;
+}
+var mediaSessionPlayer = null;
+function paintMediaSession(player) {
+  try {
+    if (typeof navigator === "undefined" ||
+        !navigator.mediaSession) return false;
+    var plan = mediaSessionPlan(player);
+    if (!plan) return false;
+    mediaSessionPlayer = player;
+    if (typeof MediaMetadata !== "undefined") {
+      navigator.mediaSession.metadata =
+        new MediaMetadata({title: plan.title,
+          artist: plan.artist});
+    }
+    navigator.mediaSession.playbackState =
+      plan.playbackState;
+    if (plan.position &&
+        typeof navigator.mediaSession
+          .setPositionState === "function") {
+      try {
+        navigator.mediaSession
+          .setPositionState(plan.position);
+      } catch (e) { /* position is best-effort */ }
+    }
+    return true;
+  } catch (e) { return false; }
+}
+function clearMediaSession(player) {
+  try {
+    if (player && mediaSessionPlayer &&
+        player !== mediaSessionPlayer) return false;
+    mediaSessionPlayer = null;
+    if (typeof navigator === "undefined" ||
+        !navigator.mediaSession) return false;
+    navigator.mediaSession.metadata = null;
+    navigator.mediaSession.playbackState = "none";
+    return true;
+  } catch (e) { return false; }
+}
+function wireMediaSession() {
+  try {
+    if (typeof document === "undefined" ||
+        !document.addEventListener ||
+        typeof navigator === "undefined" ||
+        !navigator.mediaSession) return false;
+    ["play", "pause", "seeked", "ratechange",
+     "durationchange"].forEach(function (name) {
+      document.addEventListener(name, function (ev) {
+        paintMediaSession(ev && ev.target);
+      }, true);
+    });
+    document.addEventListener("ended", function (ev) {
+      clearMediaSession(ev && ev.target);
+    }, true);
+    function act(name, fn) {
+      try {
+        navigator.mediaSession
+          .setActionHandler(name, fn);
+      } catch (e) { /* action unsupported here */ }
+    }
+    act("play", function () {
+      if (mediaSessionPlayer) {
+        try { mediaSessionPlayer.play(); }
+        catch (e) { /* stopped */ }
+      }
+    });
+    act("pause", function () {
+      if (mediaSessionPlayer) {
+        try { mediaSessionPlayer.pause(); }
+        catch (e) { /* stopped */ }
+      }
+    });
+    act("stop", function () {
+      var player = mediaSessionPlayer;
+      if (player) {
+        try { player.pause(); } catch (e) { /* stopped */ }
+        try { player.currentTime = 0; }
+        catch (e) { /* stopped */ }
+      }
+      clearMediaSession(player);
+    });
+    function seek(delta) {
+      var player = mediaSessionPlayer;
+      if (!player) return;
+      var next = mediaSeekPlan(player.currentTime,
+        player.duration, delta);
+      if (next !== null) {
+        try { player.currentTime = next; }
+        catch (e) { /* stopped */ }
+      }
+    }
+    act("seekbackward", function (details) {
+      var offset = details && details.seekOffset;
+      seek(-(typeof offset === "number" &&
+        isFinite(offset) && offset > 0 ? offset : 10));
+    });
+    act("seekforward", function (details) {
+      var offset = details && details.seekOffset;
+      seek(typeof offset === "number" &&
+        isFinite(offset) && offset > 0 ? offset : 10);
+    });
+    act("seekto", function (details) {
+      var player = mediaSessionPlayer;
+      if (!player || !details) return;
+      var next = mediaSeekPlan(0, player.duration,
+        details.seekTime);
+      if (next !== null) {
+        try { player.currentTime = next; }
+        catch (e) { /* stopped */ }
+      }
+    });
+    return true;
+  } catch (e) { return false; }
+}
+/* mediasession:end */
 /* motion:start - pure reduced-motion logic,
  * node-tested by extraction, identical in both
  * UIs. Every jump in both UIs animated a smooth
@@ -18539,7 +18706,7 @@ renderMedia(m,role,false,i===0?e:null,e.ts,e);});
 transcript.push(e);saveTranscript();refreshUnread(true);}
 loadTranscript();
 transcript.forEach(renderEntry);
-wireUnread();wireOnePlay();
+wireUnread();wireOnePlay();wireMediaSession();
 var replyCancelBtn=document.getElementById("replycancel");
 if(replyCancelBtn)replyCancelBtn.onclick=function(){clearReply();};
 var searchInput=document.getElementById("search");
