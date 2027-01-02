@@ -34,6 +34,29 @@ __all__ = ["BlobInfo", "BlobStore"]
 
 _log = get_logger(__name__)
 
+_MIME_RE = re.compile(
+    r"^[A-Za-z0-9!#$&^_.+\-]+/[A-Za-z0-9!#$&^_.+\-]+"
+    r"(?:\s*;\s*[A-Za-z0-9!#$&^_.+\-]+="
+    r"(?:[A-Za-z0-9!#$&^_.+\-]+|\"[^\"\x00-\x1f\x7f]*\"))*$")
+
+
+def _safe_mime(value: object, filename: str = "") -> str:
+    """A stored MIME that cannot inject a header line.
+
+    A blob/share mime rides verbatim into response
+    Content-Type (and S3 object metadata), so a
+    caller-supplied or corrupt stored value carrying
+    CRLF injected extra headers. An invalid value
+    falls back to the filename guess, then
+    octet-stream; ordinary mimes, parameters
+    included, survive.
+    """
+    text = str(value or "").strip()
+    if _MIME_RE.match(text):
+        return text
+    return (mimetypes.guess_type(filename)[0]
+            or "application/octet-stream")
+
 CHUNK = 1024 * 1024
 
 
@@ -246,7 +269,7 @@ class BlobStore:
             return self._dedup_hit(
                 existing, refcount, lambda fh: fh.write(data))
 
-        guessed = mime or mimetypes.guess_type("f" + _ext_for(data))[0] or "application/octet-stream"
+        guessed = _safe_mime(mime, "f" + _ext_for(data))
         should_compress = len(data) >= self.compress_above and self._is_compressible(guessed)
 
         target = self.path_for(sha256, should_compress)
@@ -296,7 +319,7 @@ class BlobStore:
                 path.unlink()
             return result
 
-        guessed = mime or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        guessed = _safe_mime(mime, path.name)
         should_compress = size >= self.compress_above and self._is_compressible(guessed)
         target = self.path_for(sha256, should_compress)
         stored = self._write_payload(target, should_compress, write_plain)
@@ -357,7 +380,7 @@ class BlobStore:
                 result = self._dedup_hit(existing, refcount, write_plain)
                 tmp_path.unlink(missing_ok=True)
                 return result
-            guessed = mime or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+            guessed = _safe_mime(mime, filename)
             should_compress = size >= self.compress_above and self._is_compressible(guessed)
             target = self.path_for(sha256, should_compress)
             if should_compress:
@@ -673,7 +696,7 @@ class BlobStore:
                 or not isinstance(compressed, (int, bool)):
             return None
         return BlobInfo(
-            sha256=sha, size=int(size), mime=mime,
+            sha256=sha, size=int(size), mime=_safe_mime(mime),
             compressed=bool(compressed), stored=int(stored),
             refcount=int(refcount), created_at=float(created))
 

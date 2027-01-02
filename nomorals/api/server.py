@@ -3970,9 +3970,10 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 disposition = _content_disposition(
                     "attachment", filename)
                 self.send_response(200)
+                from ..storage.blob import _safe_mime
                 self.send_header(
                     "Content-Type",
-                    str(payload.get("mime") or "application/octet-stream"))
+                    _safe_mime(payload.get("mime"), filename))
                 self.send_header("Content-Disposition", disposition)
                 self.send_header("Content-Length", str(len(raw)))
                 self._send_security_headers()

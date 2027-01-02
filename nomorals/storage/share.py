@@ -55,7 +55,7 @@ from ..core.limits import register_cap, tail, trim_inplace
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from .atomic_write import atomic_write_json, file_lock
-from .blob import BlobStore
+from .blob import BlobStore, _safe_mime
 from .db import Database
 
 __all__ = [
@@ -219,6 +219,11 @@ class ShareRecord:
             raise ValueError("filename is required")
         if not isinstance(self.mime, str) or not self.mime:
             raise ValueError("mime is required")
+        # A stored mime rides raw into the /share/
+        # Content-Type: a corrupt/crafted value with
+        # CRLF must fall back to the filename guess,
+        # never inject a response header.
+        self.mime = _safe_mime(self.mime, self.filename)
         if not isinstance(self.token, str) \
                 or not _TOKEN_RE.match(self.token):
             raise ValueError("token must be 48 lowercase hex chars")

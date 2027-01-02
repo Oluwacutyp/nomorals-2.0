@@ -40,7 +40,7 @@ from typing import Any, BinaryIO
 
 from ..core.errors import ConfigError, NotFound, StorageError
 from ..core.logging_setup import get_logger
-from .blob import BlobInfo, _ext_for
+from .blob import BlobInfo, _ext_for, _safe_mime
 
 __all__ = [
     "S3BlobStore",
@@ -716,7 +716,7 @@ class S3BlobStore:
             return BlobInfo(
                 sha256=sha256,
                 size=int(meta(_META_SIZE)),
-                mime=meta(_META_MIME),
+                mime=_safe_mime(meta(_META_MIME)),
                 compressed=meta(_META_COMPRESSED) == "1",
                 stored=int(headers.get("content-length", meta(_META_SIZE)) or 0),
                 refcount=int(meta(_META_REFCOUNT) or 1),
@@ -740,7 +740,7 @@ class S3BlobStore:
             self.stats["dedup_hits"] += 1
             return self.info(sha256) or existing
 
-        guessed = mime or mimetypes.guess_type("f" + _ext_for(data))[0] or "application/octet-stream"
+        guessed = _safe_mime(mime, "f" + _ext_for(data))
         should_compress = len(data) >= self.compress_above and self._is_compressible(guessed)
         payload = gzip.compress(data, compresslevel=6) if should_compress else data
         key = self._key(sha256, should_compress)
@@ -783,7 +783,7 @@ class S3BlobStore:
                 path.unlink()
             return self.info(sha256) or existing
 
-        guessed = mime or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        guessed = _safe_mime(mime, path.name)
         should_compress = size >= self.compress_above and self._is_compressible(guessed)
         key = self._key(sha256, should_compress)
 
