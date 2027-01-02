@@ -2640,6 +2640,29 @@ function editCancelPlan(text, base) {
   };
 }
 /* editcancel:end */
+/* editfocus:start — pure edit focus-return
+ * logic, node-tested by extraction, identical
+ * in both UIs. Cancelling or saving an edit
+ * removed the box and its Save/Cancel buttons
+ * -- whichever held keyboard focus -- and
+ * focus dropped to the page body, so a
+ * keyboard user who edited deep in the
+ * transcript tabbed from the top to get back.
+ * When the edit's own controls held focus and
+ * the edit ends, focus returns to that entry's
+ * Edit button (before the save rebuild, so the
+ * entry-focus stash carries it across); focus
+ * elsewhere is never stolen and junk never
+ * moves focus. */
+function editFocusPlan(focused, outcome) {
+  if (outcome !== "cancel" && outcome !== "save")
+    return "";
+  if (focused === "box" || focused === "save" ||
+      focused === "cancel")
+    return "edit";
+  return "";
+}
+/* editfocus:end */
 /* charcap:start — pure character-cap counter
  * logic, node-tested by extraction, identical
  * in both UIs. Neither UI showed how close the
@@ -16228,11 +16251,29 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     var cancel = el("button", "btn btn-ghost chat-edit-btn",
       "Cancel");
     cancel.type = "button";
-    function done() {
+    function done(outcome) {
+      var active = document.activeElement;
+      var focused = active === box ? "box" :
+        active === save ? "save" :
+        active === cancel ? "cancel" : "";
+      var target = editFocusPlan(focused, outcome);
       delete openEditBoxes[entry.id];
       [box, editCount, save, cancel].forEach(function (n) {
         if (n.parentNode) n.parentNode.removeChild(n);
       });
+      if (target === "edit") {
+        var key = entryFocusKey(entry.id, "edit");
+        Array.prototype.forEach.call(
+          bubble.querySelectorAll("[data-entry-focus]"),
+          function (b) {
+            if (key && b.focus &&
+                b.getAttribute("data-entry-focus") ===
+                  key) {
+              try { b.focus({ preventScroll: true }); }
+              catch (e) { b.focus(); }
+            }
+          });
+      }
     }
     cancel.addEventListener("click", function () {
       var editState = openEditBoxes[entry.id] || {};
@@ -16241,7 +16282,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
           ? editState.base : entry.text);
       if (cancelPlan.confirm &&
           !confirm(cancelPlan.confirm)) return;
-      done();
+      done("cancel");
     });
     save.addEventListener("click", function () {
       if (!box.value.trim()) {
@@ -16274,7 +16315,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
           save.disabled = false;
           cancel.disabled = false;
         } else {
-          done();
+          done("save");
         }
         applyLocalUpdate(d && d.entry);
         toast("Message edited; other devices pick it up " +

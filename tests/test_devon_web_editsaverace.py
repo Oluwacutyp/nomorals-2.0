@@ -75,7 +75,7 @@ console.log("ok");
         # Vercel: buttons disable in flight, success consults
         # the plan before done(), base moves to saved text.
         j = JS.index("function startEdit(entry, bubble")
-        seg = JS[j:j + 3450]  # audit76/79 handlers
+        seg = JS[j:j + 4600]  # audit76/79/84 handlers
         self.assertIn("save.disabled = true", seg)
         self.assertIn("cancel.disabled = true", seg)
         self.assertIn("editSavePlan(sentText, box.value)",
@@ -85,18 +85,18 @@ console.log("ok");
         # audit76: cancel handler also calls done();
         # anchor on the save-settle done() specifically
         self.assertLess(seg.index("editSavePlan("),
-                        seg.index("} else {\n          done();"))
+                        seg.index("} else {\n          done(\"save\");"))
         self.assertIn("editSaveKeptNote(plan)", seg)
         # Console: same shape, compact style.
         con = web_mod._CONSOLE_PAGE
         k = con.index("function startEdit(e,row,restored)")
-        seg = con[k:k + 2500]  # audit76/79 handlers
+        seg = con[k:k + 3200]  # audit76/79/84 handlers
         self.assertIn("save.disabled=true", seg)
         self.assertIn("cancel.disabled=true", seg)
         self.assertIn("editSavePlan(text,box.value)", seg)
         self.assertIn("openEditBoxes[e.id].base=text", seg)
         self.assertLess(seg.index("editSavePlan("),
-                        seg.index("else done();"))
+                        seg.index('else done("save");'))
         self.assertIn("editSaveKeptNote(plan)", seg)
 
 
