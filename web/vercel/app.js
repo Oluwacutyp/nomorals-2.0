@@ -2546,7 +2546,7 @@ function readAloudSpeechText(raw) {
    * label scan above, so what remains here is a
    * standalone address the reader can hear. */
   text = text.replace(
-    /<((?:https?|ftp):\/\/(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>/gi,
+    /<((?:https?|ftp):\/\/(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))+)>/gi,
     function (whole, dest) {
       var spokenDest =
         typeof richBareDest === "function"
@@ -2562,7 +2562,7 @@ function readAloudSpeechText(raw) {
         .trim() + " ";
     });
   text = text.replace(
-    /<([A-Za-z0-9._%+-]+(?:(?:[ \t]|\n(?![ \t]*\n))[A-Za-z0-9._%+-]+)*@[^\s<>]+)>/g,
+    /<([A-Za-z0-9._%+-]+(?:(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))[A-Za-z0-9._%+-]+)*@[^\s<>]+)>/g,
     function (whole, address) {
       return " " + address
         .replace(/[ \t]*\r?\n[ \t]*/g, " ") + " ";
@@ -2576,7 +2576,7 @@ function readAloudSpeechText(raw) {
         : whole;
     });
   text = text.replace(
-    /<(tel|sms):(\+?[0-9](?:[0-9().\-* ]|\n(?![ \t]*\n)){2,40})((?:;(?:ext=[0-9]{1,20}|phone-context=[^<>\s;]+))*)(?:\?[^\s<>]*)?>/gi,
+    /<(tel|sms):(\+?[0-9](?:[0-9().\-* \u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n)){2,40})((?:;(?:ext=[0-9]{1,20}|phone-context=[^<>\s;]+))*)(?:\?[^\s<>]*)?>/gi,
     function (whole, scheme, number, params) {
       if (params &&
           scheme.toLowerCase() === "sms") return whole;
@@ -2587,14 +2587,14 @@ function readAloudSpeechText(raw) {
         (ext ? " extension " + ext[1] : "") + " ";
     });
   text = text.replace(
-    /<geo:(-?[0-9]+(?:\.[0-9]+)?)(?:[ \t]|\n(?![ \t]*\n))*,(?:[ \t]|\n(?![ \t]*\n))*(-?[0-9]+(?:\.[0-9]+)?)(?:,(?:[ \t]|\n(?![ \t]*\n))*-?[0-9]+(?:\.[0-9]+)?)?(?:;(?:crs|u)=[^<>\s;]*)*(?:\?[^<>\s]*)?>/gi,
+    /<geo:(-?[0-9]+(?:\.[0-9]+)?)(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))*,(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))*(-?[0-9]+(?:\.[0-9]+)?)(?:,(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))*-?[0-9]+(?:\.[0-9]+)?)?(?:;(?:crs|u)=[^<>\s;]*)*(?:\?[^<>\s]*)?>/gi,
     function (whole, lat, lng) {
       return Math.abs(+lat) <= 90 &&
         Math.abs(+lng) <= 180
         ? " " + lat + "," + lng + " " : whole;
     });
   text = text.replace(
-    /<((?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~]|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>/g,
+    /<((?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~]|[^<>\s\\]|[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))+)>/g,
     function (whole, dest) {
       if (typeof richAngleRelativeHref !==
             "function" ||
@@ -17228,7 +17228,7 @@ function extractEntryLinks(text) {
         richDestWords(safe) });
   }
   function addMail(address, label) {
-    var mailHref = "mailto:" + address.replace(/ /g, "%20").replace(/\t/g, "%09").replace(/\r\n|\r|\n/g, "%0A");
+    var mailHref = "mailto:" + address.replace(/ /g, "%20").replace(/\t/g, "%09").replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, richUniSpaceChar).replace(/\r\n|\r|\n/g, "%0A");
     if (seen[mailHref]) return;
     seen[mailHref] = true;
     var words = richHtmlCap(panelLabelWords(label || ""))
@@ -17295,7 +17295,7 @@ function extractEntryLinks(text) {
         (typeof richRelativeHref === "function"
           ? richRelativeHref(attrs.href || "")
           : "");
-      var mail = /^mailto:([A-Za-z0-9._%+-]+(?:[ \t][A-Za-z0-9._%+-]+)*@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
+      var mail = /^mailto:([A-Za-z0-9._%+-]+(?:(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|%(?:C2%A0|E1%9A%80|E2%80%8[0-9A]|E2%80%AF|E2%81%9F|E3%80%80))[A-Za-z0-9._%+-]+)*@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
         .exec(String(attrs.href || "").trim());
       var img = label.match(/<img\b([^<>]*)>/i);
       var words = img
@@ -17303,7 +17303,7 @@ function extractEntryLinks(text) {
         : label.replace(/<[^>]+>/g, " ");
       if (href) add(href, words);
       else if (mail) {
-        var mailHref = "mailto:" + mail[1].replace(/ /g, "%20").replace(/\t/g, "%09");
+        var mailHref = "mailto:" + mail[1].replace(/ /g, "%20").replace(/\t/g, "%09").replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, richUniSpaceChar);
         if (!seen[mailHref]) {
           seen[mailHref] = true;
           out.push({ href: mailHref,
@@ -17343,7 +17343,7 @@ function extractEntryLinks(text) {
       var mdest = mlab
         ? richLinkDestAt(s, mi + mlab.length) : null;
       var mmail = mlab && mdest
-        ? /^mailto:([A-Za-z0-9._%+-]+(?:[ \t][A-Za-z0-9._%+-]+)*@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
+        ? /^mailto:([A-Za-z0-9._%+-]+(?:(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|%(?:C2%A0|E1%9A%80|E2%80%8[0-9A]|E2%80%AF|E2%81%9F|E3%80%80))[A-Za-z0-9._%+-]+)*@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
             .exec(mdest.href.trim()) : null;
       if (mlab && mdest &&
           (/^(?:https?|ftp):\/\//i.test(mdest.href) ||
@@ -17378,7 +17378,7 @@ function extractEntryLinks(text) {
     });
   }
   masked = masked.replace(
-    /<((?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>|<mailto:([A-Za-z0-9._%+-]+(?:(?:[ 	]|\n(?![ \t]*\n))[A-Za-z0-9._%+-]+)*)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})|<([A-Za-z0-9._%+-]+(?:[ \t]|\n(?![ \t]*\n))[A-Za-z0-9._%+-]+(?:(?:[ \t]|\n(?![ \t]*\n))[A-Za-z0-9._%+-]+)*)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>|<((?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~]|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>/giu,
+    /<((?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))+)>|<mailto:([A-Za-z0-9._%+-]+(?:(?:[ 	\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))[A-Za-z0-9._%+-]+)*)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})|<([A-Za-z0-9._%+-]+(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))[A-Za-z0-9._%+-]+(?:(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))[A-Za-z0-9._%+-]+)*)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>|<((?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~]|[^<>\s\\]|[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))+)>/giu,
     function (whole, dest, local, domain,
           bareLocal, bareDomain, relDest) {
       if (dest) {
@@ -18775,7 +18775,7 @@ function richEscapedConstructAt(s, i) {
         "][" + m[2] + "]" };
   }
   if ((m = rest.match(
-      /^\\<((?:(?:https?|ftp):\/\/|mailto:|tel:|sms:|geo:|\/(?![\/])|\.\.?\/|\?|[\w.-]+(?:\/|\.[A-Za-z0-9]|[?#]))(?:\\.|[^<>\s\\]|[ \t]|\n(?![ \t]*\n)){0,500})\\?>/i))) {
+      /^\\<((?:(?:https?|ftp):\/\/|mailto:|tel:|sms:|geo:|\/(?![\/])|\.\.?\/|\?|[\w.-]+(?:\/|\.[A-Za-z0-9]|[?#]))(?:\\.|[^<>\s\\]|[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n)){0,500})\\?>/i))) {
     return { length: m[0].length, image: false,
       label: richUnescapePunct(m[1]), autolink: true,
       text: "<" + richUnescapePunct(m[1]) + ">" };
@@ -18804,6 +18804,22 @@ function richReplaceEscapedConstructs(text, fn) {
  * the href instead of an ASCII tail linking to a
  * different site. Underscores and credentials
  * (@) still refuse. */
+/* A Unicode space separator (NBSP, thin space,
+ * ideographic space -- the paste-from-Word/web
+ * shape) inside a delimited destination rides
+ * whole exactly as an ASCII space does, percent-
+ * encoded as its UTF-8 bytes (NBSP %C2%A0), never
+ * truncating the address to its head or standing
+ * literal. Bare prose still ends at it, and a
+ * Unicode space in the host or in credentials
+ * still refuses whole. */
+function richUniSpaceChar(ch) {
+  return encodeURIComponent(ch);
+}
+function richUniSpaceEncode(s) {
+  return String(s).replace(
+    /[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, richUniSpaceChar);
+}
 function safeRichHref(raw) {
   var s = String(raw === undefined || raw === null ? "" : raw).trim();
   /* An escaped mark in the destination (angle
@@ -18825,17 +18841,21 @@ function safeRichHref(raw) {
    * space encodes. A space in the host still
    * refuses, and credentials still refuse whole. */
   if (/^(?:https?|ftp):\/\//i.test(s)) {
-    s = s.replace(/ /g, "%20").replace(/\t/g, "%09")
-      .replace(/\r\n|\r|\n/g, "%0A");
+    s = richUniSpaceEncode(
+      s.replace(/ /g, "%20").replace(/\t/g, "%09").replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, richUniSpaceChar)
+        .replace(/\r\n|\r|\n/g, "%0A"));
   } else if (/^(?:tel|sms):/i.test(s)) {
-    s = s.replace(/[\t\r\n]+/g, " ");
+    s = s.replace(/[\t\r\n\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]+/g, " ")
+      .replace(/%(?:C2%A0|E1%9A%80|E2%80%8[0-9A]|E2%80%AF|E2%81%9F|E3%80%80)/gi, " ");
   } else if (/^geo:/i.test(s)) {
     var geoQ = s.indexOf("?");
     var geoHead = geoQ === -1 ? s : s.slice(0, geoQ);
-    var geoTail = geoQ === -1 ? "" : s.slice(geoQ)
-      .replace(/ /g, "%20").replace(/\t/g, "%09")
-      .replace(/\r\n|\r|\n/g, "%0A");
-    s = geoHead.replace(/(?:%20|%09|%0A|\s)+/gi, "")
+    var geoTail = geoQ === -1 ? "" :
+      richUniSpaceEncode(s.slice(geoQ)
+        .replace(/ /g, "%20").replace(/\t/g, "%09").replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, richUniSpaceChar)
+        .replace(/\r\n|\r|\n/g, "%0A"));
+    s = geoHead.replace(
+      /(?:%20|%09|%0A|%(?:C2%A0|E1%9A%80|E2%80%8[0-9A]|E2%80%AF|E2%81%9F|E3%80%80)|\s)+/gi, "")
       + geoTail;
   }
   /* A USSD/MMI code (tel:*#06#, tel:*123#,
@@ -18940,8 +18960,9 @@ function richRelativeHref(raw) {
   if (!s || s.length > 2000) return "";
   if (/^(?:\/\/|#)/.test(s)) return "";
   if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(s)) return "";
-  s = s.replace(/ /g, "%20").replace(/\t/g, "%09")
-    .replace(/\r\n|\r|\n/g, "%0A");
+  s = richUniSpaceEncode(
+    s.replace(/ /g, "%20").replace(/\t/g, "%09").replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, richUniSpaceChar)
+      .replace(/\r\n|\r|\n/g, "%0A"));
   if (/[\s<>"'\\\u0000-\u001F\u007F]/.test(s)) {
     return "";
   }
@@ -18970,7 +18991,7 @@ function richAngleRelativeHref(raw) {
     return "";
   }
   if (/^\/[\w-]+$/.test(bare)) return "";
-  var head = bare.split(/[ \t\r\n]/)[0];
+  var head = bare.split(/[ \t\r\n\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/)[0];
   var shaped =
     /^\//.test(bare) || /^\.\.?\//.test(bare) ||
     /^\?/.test(bare) ||
@@ -18980,7 +19001,7 @@ function richAngleRelativeHref(raw) {
     /^[\w.-]+[?#]\S+$/.test(head) ||
     /^\.[\w-]+$/.test(head);
   if (!shaped) return "";
-  if (/[ \t\r\n]/.test(bare) &&
+  if (/[ \t\r\n\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/.test(bare) &&
       !/^\//.test(bare) &&
       !/^\.\.?\//.test(bare) &&
       head.indexOf("/") === -1 &&
@@ -19825,14 +19846,15 @@ function richDestEscape(whole, ch) {
     : ch === "'" ? "%27" : ch;
 }
 function richAngleDest(raw) {
-  return String(raw === undefined || raw === null
+  return richUniSpaceEncode(
+    String(raw === undefined || raw === null
     ? "" : raw)
     .replace(/(?:\\|\uE009)([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g,
       richDestEscape)
-    .replace(/ /g, "%20").replace(/\t/g, "%09")
+    .replace(/ /g, "%20").replace(/\t/g, "%09").replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, richUniSpaceChar)
     .replace(/\r\n|\r|\n/g, "%0A")
     .replace(/"/g, "%22").replace(/'/g, "%27")
-    .replace(/\\/g, "%5C");
+    .replace(/\\/g, "%5C"));
 }
 function richBareDest(raw) {
   return String(raw === undefined || raw === null
@@ -20527,11 +20549,11 @@ function richInlineTokens(text, allowLinks) {
       var anchor = href ? "" : richAnchorTarget(
         decodeRichEntities(linkDest.href));
       if (!href && !anchor) {
-        var mailDest = /^mailto:([A-Za-z0-9._%+-]+(?:[ \t][A-Za-z0-9._%+-]+)*@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
+        var mailDest = /^mailto:([A-Za-z0-9._%+-]+(?:(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|%(?:C2%A0|E1%9A%80|E2%80%8[0-9A]|E2%80%AF|E2%81%9F|E3%80%80))[A-Za-z0-9._%+-]+)*@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
           .exec(decodeRichEntities(
             linkDest.href).trim());
         if (mailDest) href = "mailto:" +
-          mailDest[1].replace(/ /g, "%20").replace(/\t/g, "%09");
+          mailDest[1].replace(/ /g, "%20").replace(/\t/g, "%09").replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, richUniSpaceChar);
       }
       if (!href && !anchor &&
           /^(?:https?|ftp):\/\/[^/?#]*@/i.test(
@@ -20608,7 +20630,7 @@ function richInlineTokens(text, allowLinks) {
         (typeof richRelativeHref === "function"
           ? richRelativeHref(htmlAttrs.href || "")
           : "");
-      var htmlMail = /^mailto:([A-Za-z0-9._%+-]+(?:[ \t][A-Za-z0-9._%+-]+)*@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
+      var htmlMail = /^mailto:([A-Za-z0-9._%+-]+(?:(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|%(?:C2%A0|E1%9A%80|E2%80%8[0-9A]|E2%80%AF|E2%81%9F|E3%80%80))[A-Za-z0-9._%+-]+)*@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
         .exec(String(htmlAttrs.href || "").trim());
       var htmlAnchor = richAnchorTarget(
         htmlAttrs.href || "");
@@ -20652,7 +20674,7 @@ function richInlineTokens(text, allowLinks) {
                     text: "#" + htmlAnchor }] }
           : { type: "link",
               href: htmlHref || ("mailto:" +
-              htmlMail[1].replace(/ /g, "%20").replace(/\t/g, "%09")),
+              htmlMail[1].replace(/ /g, "%20").replace(/\t/g, "%09").replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, richUniSpaceChar)),
               children: m[2].trim()
                 ? richInlineTokens(m[2], false)
                 : [{ type: "text",
@@ -20706,7 +20728,7 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (allowLinks &&
-        (m = rest.match(/^<((?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>/i))) {
+        (m = rest.match(/^<((?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))+)>/i))) {
       var angle = safeRichHref(
         decodeRichEntities(m[1]));
       if (angle) {
@@ -20727,18 +20749,18 @@ function richInlineTokens(text, allowLinks) {
       }
     }
     if (allowLinks &&
-        (m = rest.match(/^<(?:mailto:)?([A-Za-z0-9._%+-]+(?:(?:[ \t]|\n(?![ \t]*\n))[A-Za-z0-9._%+-]+)*)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>/iu))) {
+        (m = rest.match(/^<(?:mailto:)?([A-Za-z0-9._%+-]+(?:(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))[A-Za-z0-9._%+-]+)*)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>/iu))) {
       flush();
       var angleMail = m[1] + "@" + m[2];
       out.push({ type: "link",
-        href: "mailto:" + angleMail.replace(/ /g, "%20").replace(/\t/g, "%09").replace(/\r\n|\r|\n/g, "%0A"),
+        href: "mailto:" + angleMail.replace(/ /g, "%20").replace(/\t/g, "%09").replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, richUniSpaceChar).replace(/\r\n|\r|\n/g, "%0A"),
         children: [{ type: "text",
           text: angleMail
             .replace(/[ \t]*\r?\n[ \t]*/g, " ") }] });
       i += m[0].length; continue;
     }
     if (allowLinks &&
-        (m = rest.match(/^<((?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~]|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>/)) &&
+        (m = rest.match(/^<((?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~]|[^<>\s\\]|[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))+)>/)) &&
         typeof richAngleRelativeHref === "function") {
       var relAngle = richAngleRelativeHref(
         decodeRichEntities(m[1]));
@@ -20989,18 +21011,18 @@ function richTableAtomicAt(s, i) {
           /^<(strong|b|em|i|s|del|strike|mark|u|sub|sup|kbd|small|span|code)\b[^<>]*>[\s\S]{0,1000}?<\/\1\s*>/i))) {
       if (m[0].indexOf("\n") === -1) return m[0].length;
     }
-    if ((m = rest.match(/^<((?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>/i)) &&
+    if ((m = rest.match(/^<((?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))+)>/i)) &&
         safeRichHref(decodeRichEntities(m[1]))) {
       return m[0].length;
     }
-    if ((m = rest.match(/^<((?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~]|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>/) ) &&
+    if ((m = rest.match(/^<((?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~]|[^<>\s\\]|[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))+)>/) ) &&
         typeof richAngleRelativeHref === "function" &&
         richAngleRelativeHref(
           decodeRichEntities(m[1]))) {
       return m[0].length;
     }
     if ((m = rest.match(
-          /^<(?:mailto:)?[A-Za-z0-9._%+-]+(?:[ \t][A-Za-z0-9._%+-]+)*(?:\\@|\uE009@|@)[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,}>/iu))) {
+          /^<(?:mailto:)?[A-Za-z0-9._%+-]+(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000][A-Za-z0-9._%+-]+)*(?:\\@|\uE009@|@)[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,}>/iu))) {
       return m[0].length;
     }
     return 0;
@@ -21368,10 +21390,10 @@ function resolveRichRefs(text) {
       if (refAnchor) href = "#" + refAnchor;
     }
     if (!href) {
-      var refMail = /^mailto:([A-Za-z0-9._%+-]+(?:[ \t][A-Za-z0-9._%+-]+)*@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
+      var refMail = /^mailto:([A-Za-z0-9._%+-]+(?:(?:[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|%(?:C2%A0|E1%9A%80|E2%80%8[0-9A]|E2%80%AF|E2%81%9F|E3%80%80))[A-Za-z0-9._%+-]+)*@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
         .exec(richBareDest(m[1] || m[2]).trim());
       if (refMail) href = "mailto:" +
-        refMail[1].replace(/ /g, "%20").replace(/\t/g, "%09");
+        refMail[1].replace(/ /g, "%20").replace(/\t/g, "%09").replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, richUniSpaceChar);
     }
     if (!href) continue;
     var key = norm(defLab.label);
@@ -21717,7 +21739,7 @@ function extractRichAbbrevs(text, keepMarkers) {
     /* Destinations, addresses and tags are not prose:
      * a term inside them must not rewrite the href
      * or attribute it sits in. */
-    var protect = /(\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|<(?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+>|<(?:\/|\.\.?\/|\?)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~])|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+>|(?:https?|ftp):\/\/[^\s<>"']+|<[A-Za-z\/][^<>\n]*>)/g;
+    var protect = /(\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|<(?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))+>|<(?:\/|\.\.?\/|\?)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~])|[^<>\s\\]|[ \t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|\n(?![ \t]*\n))+>|(?:https?|ftp):\/\/[^\s<>"']+|<[A-Za-z\/][^<>\n]*>)/g;
     var out = "", last = 0, pm;
     while ((pm = protect.exec(masked)) !== null) {
       out += scanPlain(masked.slice(last, pm.index));
