@@ -1122,7 +1122,7 @@ function cleanDraftDeviceName(raw) {
    * never markup, address, URL, long digit
    * run or single long token. */
   if (typeof raw !== "string") return "";
-  var label = raw.replace(/\s+/g, " ").trim();
+  var label = raw.replace(/[\s\u001c-\u001f\u0085]+/g, " ").trim();
   if (!label || label.length > 24 ||
       label.indexOf("://") !== -1 ||
       (label.length >= 20 &&
@@ -4799,7 +4799,7 @@ function searchDeepLinkCleanQuery(raw) {
     var c = q.charCodeAt(i);
     if (c < 32 || c === 127) return "";
   }
-  if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session)\s*[:=]/i
+  if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session)[\s\u001c-\u001f\u0085]*[:=]/i
       .test(q)) return "";
   return q;
 }
@@ -5213,7 +5213,7 @@ function browserDeepLinkClean(raw) {
         code === 92) return "";
   }
   if (key.indexOf("://") >= 0) return "";
-  if (/(token|password|passwd|secret|api[_ -]?key|bearer|authorization|cookie)\s*[:=]/i
+  if (/(token|password|passwd|secret|api[_ -]?key|bearer|authorization|cookie)[\s\u001c-\u001f\u0085]*[:=]/i
       .test(key)) return "";
   return key;
 }
@@ -5374,7 +5374,7 @@ function pairDeepLinkCleanLabel(raw) {
   if (/^[+0-9][0-9 .()-]{6,}$/.test(label)) {
     return "";
   }
-  if (/(token|password|passwd|secret|api[_ -]?key|bearer|authorization|cookie|pairing[_ -]?code|login[_ -]?code)\s*[:=]/i
+  if (/(token|password|passwd|secret|api[_ -]?key|bearer|authorization|cookie|pairing[_ -]?code|login[_ -]?code)[\s\u001c-\u001f\u0085]*[:=]/i
       .test(label)) return "";
   return label;
 }
@@ -5634,7 +5634,7 @@ function hashHistoryCleanHash(raw) {
       .test(raw)) return "";
   if (raw.indexOf("//") >= 0 ||
       raw.charAt(raw.length - 1) === "/") return "";
-  if (/(token|password|passwd|secret|api[-_]?key|authorization|bearer|cookie|session)(%3d|%3a)/i
+  if (/(token|password|passwd|secret|api[-_]?key|authorization|bearer|cookie|session)(%20|%09|%0a|%0b|%0c|%0d|%1c|%1d|%1e|%1f|%c2%85|%c2%a0)*(%3d|%3a)/i
       .test(raw)) return "";
   return raw;
 }
@@ -6010,14 +6010,7 @@ function deviceLabelFor(device, presenceRaw) {
     if (cleanPlaceDevice(entry.device) !== tag)
       return;
     if (typeof entry.label !== "string") return;
-    var label = entry.label;
-    [9, 10, 13].forEach(function (code) {
-      label = label.split(
-        String.fromCharCode(code)).join(" ");
-    });
-    label = label.trim();
-    while (label.indexOf("  ") !== -1)
-      label = label.split("  ").join(" ");
+    var label = entry.label.replace(/[\s\u001c-\u001f\u0085]+/g, " ").trim();
     if (!label || label.length > 24 ||
         label.indexOf("://") !== -1 ||
         (label.length >= 20 &&
@@ -6130,7 +6123,7 @@ var PRESENCE_CAP = 12;
 var DEVICE_LABEL_MAX = 24;
 function cleanDeviceLabel(raw) {
   if (typeof raw !== "string") return "";
-  var label = raw.replace(/\s+/g, " ").trim();
+  var label = raw.replace(/[\s\u001c-\u001f\u0085]+/g, " ").trim();
   if (!label || label.length > DEVICE_LABEL_MAX)
     return "";
   if (/[<>&@\\]/.test(label) ||
@@ -14598,14 +14591,7 @@ function cleanHomeDeviceName(raw) {
    * a claimed or junk label names none and the raw
    * random tag never enters a card. */
   if (typeof raw !== "string") return "";
-  var label = raw;
-  [9, 10, 13].forEach(function (code) {
-    label = label.split(
-      String.fromCharCode(code)).join(" ");
-  });
-  label = label.trim();
-  while (label.indexOf("  ") !== -1)
-    label = label.split("  ").join(" ");
+  var label = raw.replace(/[\s\u001c-\u001f\u0085]+/g, " ").trim();
   if (!label || label.length > 24 ||
       label.indexOf("://") !== -1 ||
       (label.length >= 20 &&
@@ -14895,14 +14881,7 @@ function cleanExportDeviceName(raw) {
    * with this, so a forged file cannot smuggle a
    * claimed name past the preview. */
   if (typeof raw !== "string") return "";
-  var label = raw;
-  [9, 10, 13].forEach(function (code) {
-    label = label.split(
-      String.fromCharCode(code)).join(" ");
-  });
-  label = label.trim();
-  while (label.indexOf("  ") !== -1)
-    label = label.split("  ").join(" ");
+  var label = raw.replace(/[\s\u001c-\u001f\u0085]+/g, " ").trim();
   if (!label || label.length > 24 ||
       label.indexOf("://") !== -1 ||
       (label.length >= 20 &&
