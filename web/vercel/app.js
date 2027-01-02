@@ -17022,11 +17022,36 @@ function richInlineTokens(text, allowLinks) {
         children: [{ type: "text", text: m[0] }] });
       i += m[0].length; continue;
     }
-    if ((m = rest.match(/^(\*\*|__)(?=\S)([\s\S]*?\S)\1/)) &&
+    /* ***both*** strong>em; em may wrap strong. */
+    if ((m = rest.match(
+          /^(\*\*\*|___)(?=[^\s*_])([\s\S]*?\S)\1(?![*_])/)) &&
+        (m[1] === "***" || i === 0 ||
+         /[\s(\u201c]/.test(s[i - 1])) &&
         m[2].indexOf("\n\n") === -1) {
       flush();
+      out.push({ type: "strong", children: [{ type: "em",
+        children: richInlineTokens(m[2], allowLinks) }] });
+      i += m[0].length; continue;
+    }
+    if (((rest[1] !== "*" || (rest[2] === "*" && rest[3] !== "*")) &&
+         (m = rest.match(/^\*(?=\S)((?:[^*\n]|\*\*.+?\*\*)*?(?:[^\s*\n]|\*\*.+?\*\*))\*(?!\*)/))) ||
+        (rest[0] === "_" &&
+         (rest[1] !== "_" || (rest[2] === "_" && rest[3] !== "_")) &&
+         (i === 0 || /[\s(\u201c]/.test(s[i - 1])) &&
+         (m = rest.match(/^_(?=\S)((?:[^_\n]|__.+?__)*?(?:[^\s_\n]|__.+?__))_(?=$|[\s).,;:!?])/)))) {
+      flush();
+      out.push({ type: "em",
+        children: richInlineTokens(m[1], allowLinks) });
+      i += m[0].length; continue;
+    }
+    if (((m = rest.match(
+            /^\*\*(?=\S)([\s\S]*?\S)\*\*(?!\*)/)) ||
+         (m = rest.match(
+            /^__(?=\S)([\s\S]*?\S)__(?!_)/))) &&
+        m[1].indexOf("\n\n") === -1) {
+      flush();
       out.push({ type: "strong",
-        children: richInlineTokens(m[2], allowLinks) });
+        children: richInlineTokens(m[1], allowLinks) });
       i += m[0].length; continue;
     }
     if ((m = rest.match(/^\*(?=\S)([^*\n]*?\S)\*/))) {
