@@ -199,6 +199,88 @@ def _default_tools_dir() -> Path:
     return Path.home() / "workspace" / "tools" / "blender"
 
 
+def _extract_tarball_safely(tar: tarfile.TarFile, dest: Path) -> None:
+    """Extract *tar* under *dest*, never outside it.
+
+    Member-by-member, because the plain ``extractall`` fallback
+    this replaces defeated the data filter entirely: one member
+    the filter rejected (a traversal name, an escaping symlink)
+    re-ran the whole archive unfiltered, writing that very
+    member outside the tools dir. Here an unsafe member is
+    skipped and the rest still land: traversal/absolute names,
+    escaping symlink/hardlink targets, device/fifo members and
+    writes through an earlier escaping symlink never touch the
+    filesystem outside *dest*. Internal relative symlinks (the
+    Blender tarball's library links) are preserved.
+    """
+    root = dest.resolve()
+    for member in tar:
+        name = member.name.replace("\\", "/")
+        if not name or "\x00" in name or name.startswith("/") \
+                or (len(name) > 1 and name[1] == ":"):
+            continue
+        target = root / name
+        try:
+            target.resolve().relative_to(root)
+        except ValueError:
+            continue
+        if member.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        if member.issym():
+            link = member.linkname.replace("\\", "/")
+            if not link or link.startswith("/") \
+                    or (len(link) > 1 and link[1] == ":"):
+                continue
+            try:
+                (target.parent / link).resolve().relative_to(root)
+            except ValueError:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_symlink() or target.exists():
+                if target.is_dir() and not target.is_symlink():
+                    continue
+                target.unlink()
+            target.symlink_to(link)
+            continue
+        if member.islnk():
+            link = member.linkname.replace("\\", "/")
+            if not link or link.startswith("/") \
+                    or (len(link) > 1 and link[1] == ":"):
+                continue
+            source = root / link
+            try:
+                source.resolve().relative_to(root)
+            except ValueError:
+                continue
+            if not source.is_file():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_symlink() or target.exists():
+                if target.is_dir() and not target.is_symlink():
+                    continue
+                target.unlink()
+            os.link(source, target)
+            continue
+        if not member.isfile():
+            continue
+        source = tar.extractfile(member)
+        if source is None:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Re-check after mkdir: an earlier member may have planted
+        # a symlink on the path since the first check.
+        try:
+            target.resolve().relative_to(root)
+        except ValueError:
+            continue
+        if target.is_symlink():
+            target.unlink()
+        with source, open(target, "wb") as out:
+            shutil.copyfileobj(source, out)
+        target.chmod(member.mode & 0o755)
+
+
 class BlenderLocator:
     """Finds (and, once, provisions) a Blender binary.
 
@@ -325,16 +407,7 @@ class BlenderLocator:
             self.tools_dir.mkdir(parents=True, exist_ok=True)
             self._downloader(BLENDER_TARBALL_URL, archive)
             with tarfile.open(archive, "r:xz") as tar:
-                try:
-                    tar.extractall(self.tools_dir, filter="data")
-                except TypeError:  # older Pythons: no filter kwarg
-                    tar.extractall(self.tools_dir)
-                except Exception:  # noqa: BLE001 — the data filter
-                    # rejects some of Blender's internal relative
-                    # symlinks; the archive is the pinned official
-                    # release over HTTPS, so fall back to a plain
-                    # extraction of this one known artifact.
-                    tar.extractall(self.tools_dir)
+                _extract_tarball_safely(tar, self.tools_dir)
         except Exception as exc:  # noqa: BLE001 — named, not hidden
             return None, f"blender provisioning failed: {exc}"
         finally:
