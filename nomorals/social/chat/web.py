@@ -6258,7 +6258,7 @@ function cleanPresence(raw, now) {
     });
     var label = cleanDeviceLabel(entry.label);
     if (kept) {
-      if (ts > kept.last_seen) {
+      if (ts >= kept.last_seen) {
         kept.last_seen = ts;
         kept.ui = entry.ui;
         if (label) kept.label = label;
@@ -6381,7 +6381,7 @@ function cleanOwnerTyping(raw, now) {
       if (row.device === device) kept = row;
     });
     if (kept) {
-      if (until > kept.until) {
+      if (until >= kept.until) {
         kept.until = until;
         kept.ui = entry.ui;
       }
@@ -6459,7 +6459,7 @@ function cleanOwnerRecording(raw, now) {
       if (row.device === device) kept = row;
     });
     if (kept) {
-      if (until > kept.until) {
+      if (until >= kept.until) {
         kept.until = until;
         kept.ui = entry.ui;
       }
@@ -6540,7 +6540,7 @@ function cleanOwnerDictating(raw, now) {
       if (row.device === device) kept = row;
     });
     if (kept) {
-      if (until > kept.until) {
+      if (until >= kept.until) {
         kept.until = until;
         kept.ui = entry.ui;
       }
@@ -27658,7 +27658,7 @@ def _clean_presence(
         label = _clean_device_label(
             entry.get("label"))
         kept = by_device.get(device)
-        if kept is None or float(ts) > \
+        if kept is None or float(ts) >= \
                 kept["last_seen"]:
             row = {"device": device, "ui": ui,
                    "last_seen": float(ts)}
@@ -27709,7 +27709,7 @@ def _clean_owner_typing(
                 float(until) - now > 30):
             continue
         kept = by_device.get(device)
-        if kept is None or float(until) > \
+        if kept is None or float(until) >= \
                 kept["until"]:
             by_device[device] = {
                 "device": device, "ui": ui,
@@ -27753,7 +27753,7 @@ def _clean_owner_recording(
                 float(until) - now > 30):
             continue
         kept = by_device.get(device)
-        if kept is None or float(until) > \
+        if kept is None or float(until) >= \
                 kept["until"]:
             by_device[device] = {
                 "device": device, "ui": ui,
@@ -27797,7 +27797,7 @@ def _clean_owner_dictating(
                 float(until) - now > 30):
             continue
         kept = by_device.get(device)
-        if kept is None or float(until) > \
+        if kept is None or float(until) >= \
                 kept["until"]:
             by_device[device] = {
                 "device": device, "ui": ui,

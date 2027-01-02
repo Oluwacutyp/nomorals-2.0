@@ -6267,7 +6267,7 @@ function cleanPresence(raw, now) {
     });
     var label = cleanDeviceLabel(entry.label);
     if (kept) {
-      if (ts > kept.last_seen) {
+      if (ts >= kept.last_seen) {
         kept.last_seen = ts;
         kept.ui = entry.ui;
         if (label) kept.label = label;
@@ -6390,7 +6390,7 @@ function cleanOwnerTyping(raw, now) {
       if (row.device === device) kept = row;
     });
     if (kept) {
-      if (until > kept.until) {
+      if (until >= kept.until) {
         kept.until = until;
         kept.ui = entry.ui;
       }
@@ -6468,7 +6468,7 @@ function cleanOwnerRecording(raw, now) {
       if (row.device === device) kept = row;
     });
     if (kept) {
-      if (until > kept.until) {
+      if (until >= kept.until) {
         kept.until = until;
         kept.ui = entry.ui;
       }
@@ -6549,7 +6549,7 @@ function cleanOwnerDictating(raw, now) {
       if (row.device === device) kept = row;
     });
     if (kept) {
-      if (until > kept.until) {
+      if (until >= kept.until) {
         kept.until = until;
         kept.ui = entry.ui;
       }
