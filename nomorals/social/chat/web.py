@@ -3228,6 +3228,34 @@ function swipeReplyPlan(dx, dy, pointerType) {
     commit: dx >= 56 };
 }
 /* swipe-reply:end */
+/* double-tap:start — pure double-tap-to-heart logic,
+ * node-tested by extraction, identical in both
+ * UIs. Reacting meant hunting the small emoji bar;
+ * no double-tap gesture existed. Two quick nearby
+ * touch/pen taps commit; single, slow, far-apart
+ * and mouse taps (word selection) and junk never
+ * do, and a commit consumes the pair so a third
+ * tap starts fresh instead of re-toggling. */
+function doubleTapPlan(prev, now, x, y, pointerType) {
+  var tap = null;
+  if ((pointerType === "touch" ||
+       pointerType === "pen") &&
+      typeof now === "number" && isFinite(now) &&
+      typeof x === "number" && isFinite(x) &&
+      typeof y === "number" && isFinite(y))
+    tap = { t: now, x: x, y: y };
+  if (!tap) return { commit: false, next: null };
+  if (prev && typeof prev === "object" &&
+      typeof prev.t === "number" && isFinite(prev.t) &&
+      typeof prev.x === "number" && isFinite(prev.x) &&
+      typeof prev.y === "number" && isFinite(prev.y) &&
+      now - prev.t >= 0 && now - prev.t <= 350 &&
+      Math.abs(x - prev.x) <= 40 &&
+      Math.abs(y - prev.y) <= 40)
+    return { commit: true, next: null };
+  return { commit: false, next: tap };
+}
+/* double-tap:end */
 /* inlinevideo:start - pure inline-video logic,
  * node-tested by extraction, identical in both
  * UIs. No video player carried playsinline, so on
@@ -17183,6 +17211,31 @@ start=null;node.style.transform="";
 if(ev.type==="pointerup"&&plan.commit)setReply(entry);}
 node.addEventListener("pointerup",endSwipe);
 node.addEventListener("pointercancel",endSwipe);}
+function attachDoubleTapHeart(node,entry){
+if(!node||!canReactEntry(entry))return;
+var down=null;var last=null;
+node.addEventListener("pointerdown",function(ev){
+if(ev.pointerType!=="touch"&&ev.pointerType!=="pen")return;
+if(ev.target&&ev.target.closest&&ev.target.closest(
+"button,a,input,textarea,select,audio,video,img")){
+down=null;return;}
+down={x:ev.clientX,y:ev.clientY,t:ev.timeStamp,
+id:ev.pointerId};});
+node.addEventListener("pointerup",function(ev){
+if(!down||ev.pointerId!==down.id)return;
+var held=ev.timeStamp-down.t;
+var moved=Math.max(Math.abs(ev.clientX-down.x),
+Math.abs(ev.clientY-down.y));
+down=null;
+if(!(held>=0&&held<=400)||moved>12){last=null;return;}
+var plan=doubleTapPlan(last,ev.timeStamp,
+ev.clientX,ev.clientY,ev.pointerType);
+last=plan.next;
+if(plan.commit)setReaction(entry.id,nextReaction(
+reactionFor(visibleReactions(reactions,syncFloor),
+entry.id),"\u2764\uFE0F"));});
+node.addEventListener("pointercancel",function(){
+down=null;last=null;});}
 function applyLocalUpdate(raw){var e=cleanEntry(raw);if(!e||!e.id)return;
 transcript=applyTranscriptUpdate(transcript,e).slice(-100);
 saveTranscript();renderAll();}
@@ -18141,6 +18194,7 @@ d.appendChild(em);}
 d.appendChild(stampNode(e));
 var rb=replyButton(e);if(rb)d.appendChild(rb);
 attachSwipeReply(d,e);
+attachDoubleTapHeart(d,e);
 d.appendChild(copyButton(e));
 var shareBtn=shareButton(e);if(shareBtn)d.appendChild(shareBtn);
 var linkBtn=copyLinkButton(e);if(linkBtn)d.appendChild(linkBtn);
@@ -19113,6 +19167,7 @@ d.appendChild(stampNode(entry||{ts:ts,
 undelivered:!!undelivered}));
 if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);
 attachSwipeReply(d,entry);
+attachDoubleTapHeart(d,entry);
 d.appendChild(copyButton(entry));
 var mediaShareBtn=shareButton(entry);
 if(mediaShareBtn)d.appendChild(mediaShareBtn);
