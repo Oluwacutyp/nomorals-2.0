@@ -2777,6 +2777,34 @@ function clearEverywhereDoneText(scheduledCount) {
     "cancelled and will still send at their time.";
 }
 /* clearconfirm:end */
+/* leaveguard:start — pure leave-guard logic,
+ * node-tested by extraction, identical in both
+ * UIs. The composer draft is saved and restored
+ * (picked files named in it), so leaving never
+ * warns for that. Only what exists solely in
+ * the page warns: unsaved edit-box words, a
+ * recording in progress, a recorded-but-unsent
+ * voice note (it cannot be "attached again"),
+ * and a draft storage refused. Junk never
+ * warns; a clean page leaves silently. */
+function leaveGuardPlan(state) {
+  var reasons = [];
+  if (!state || typeof state !== "object")
+    return { warn: false, reasons: reasons };
+  var edits = state.unsavedEdits;
+  if (typeof edits === "number" && isFinite(edits) &&
+      edits >= 1 && Math.floor(edits) === edits)
+    reasons.push(edits + (edits === 1
+      ? " unsaved edit" : " unsaved edits"));
+  if (state.recording === true)
+    reasons.push("a voice recording in progress");
+  if (state.recorded === true)
+    reasons.push("a recorded voice note not sent yet");
+  if (state.draftUnsaved === true)
+    reasons.push("a draft this browser could not save");
+  return { warn: reasons.length > 0, reasons: reasons };
+}
+/* leaveguard:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -15826,6 +15854,7 @@ else localStorage.removeItem(key);});
 var noticeText=draftSyncNotice(synced,draftDeviceName(device));
 lastDraftNotice={plan:plan,synced:synced,device:device,text:noticeText};
 if(status)status.textContent=noticeText;});
+var draftStorageRefused=false;
 function saveDraft(){
 var box=document.getElementById("text");
 var draft=buildDraft(box?box.value:"",pendingReply,
@@ -15834,15 +15863,18 @@ draftSyncRecord(draft);
 ownerTypingActivity(!!(box&&box.value));
 var status=document.getElementById("draftstatus");
 try{
+draftStorageRefused=false;
 if(draft){localStorage.setItem(DKEY,JSON.stringify(draft));
 if(status)status.textContent=draftSavedNote(draft);}
 else{localStorage.removeItem(DKEY);
 if(status)status.textContent="";}
 }catch(e){
+draftStorageRefused=!!draft;
 if(status)status.textContent=draft?
 "Draft could not be saved in this browser "+
 "(storage refused) - it will not survive a reload.":"";}}
 function clearDraft(){
+draftStorageRefused=false;
 draftSyncRecord(null);
 ownerTypingActivity(false);
 try{localStorage.removeItem(DKEY);}catch(e){}
@@ -19463,6 +19495,16 @@ function clearComposerAttachState(){
 return {quote:clearQuoteFate(pendingReply?pendingReply.id:null,transcript),
 picks:(typeof pickedFiles!=="undefined"&&pickedFiles?pickedFiles.length:0),
 listening:!!(typeof readAloudState!=="undefined"&&readAloudState&&readAloudState.btn)};}
+window.addEventListener("beforeunload",function(ev){
+var live=clearLiveComposerState();
+var plan=leaveGuardPlan({
+unsavedEdits:clearUnsavedEditBoxes(),
+recording:live.recording,
+recorded:live.recorded,
+draftUnsaved:draftStorageRefused});
+if(!plan.warn)return;
+ev.preventDefault();
+ev.returnValue="";});
 document.getElementById("clear").onclick=function(){
 if(!confirm(clearLocalConfirmText(
 transcript.filter(function(e){return !clearLocalKeep(e);}).length,clearUnsavedEditBoxes(),clearRemindChooserState(),clearLiveComposerState(),clearComposerAttachState())))return;

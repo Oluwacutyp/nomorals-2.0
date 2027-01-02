@@ -2560,6 +2560,34 @@ function clearEverywhereDoneText(scheduledCount) {
     "cancelled and will still send at their time.";
 }
 /* clearconfirm:end */
+/* leaveguard:start — pure leave-guard logic,
+ * node-tested by extraction, identical in both
+ * UIs. The composer draft is saved and restored
+ * (picked files named in it), so leaving never
+ * warns for that. Only what exists solely in
+ * the page warns: unsaved edit-box words, a
+ * recording in progress, a recorded-but-unsent
+ * voice note (it cannot be "attached again"),
+ * and a draft storage refused. Junk never
+ * warns; a clean page leaves silently. */
+function leaveGuardPlan(state) {
+  var reasons = [];
+  if (!state || typeof state !== "object")
+    return { warn: false, reasons: reasons };
+  var edits = state.unsavedEdits;
+  if (typeof edits === "number" && isFinite(edits) &&
+      edits >= 1 && Math.floor(edits) === edits)
+    reasons.push(edits + (edits === 1
+      ? " unsaved edit" : " unsaved edits"));
+  if (state.recording === true)
+    reasons.push("a voice recording in progress");
+  if (state.recorded === true)
+    reasons.push("a recorded voice note not sent yet");
+  if (state.draftUnsaved === true)
+    reasons.push("a draft this browser could not save");
+  return { warn: reasons.length > 0, reasons: reasons };
+}
+/* leaveguard:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -15694,6 +15722,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     if (status) status.textContent =
       noticeText;
   });
+  var draftStorageRefused = false;
   function saveDraft() {
     var input = $("chat-input");
     var draft = buildDraft(input ? input.value : "",
@@ -15702,6 +15731,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     ownerTypingActivity(!!(input && input.value));
     var status = $("chat-draft-status");
     try {
+      draftStorageRefused = false;
       if (draft) {
         localStorage.setItem(CHAT_DRAFT_KEY,
           JSON.stringify(draft));
@@ -15711,6 +15741,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         if (status) status.textContent = "";
       }
     } catch (e) {
+      draftStorageRefused = !!draft;
       if (status) status.textContent = draft
         ? "Draft could not be saved in this browser " +
           "(storage refused) - it will not survive a reload."
@@ -15718,6 +15749,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     }
   }
   function clearDraft() {
+    draftStorageRefused = false;
     draftSyncRecord(null);
     ownerTypingActivity(false);
     try { localStorage.removeItem(CHAT_DRAFT_KEY); }
@@ -23908,6 +23940,17 @@ function viewFocusPlan(savedKey, view, keys) {
         "undefined" && readAloudState &&
         readAloudState.btn) };
   }
+  window.addEventListener("beforeunload", function (ev) {
+    var live = clearLiveComposerState();
+    var plan = leaveGuardPlan({
+      unsavedEdits: clearUnsavedEditBoxes(),
+      recording: live.recording,
+      recorded: live.recorded,
+      draftUnsaved: draftStorageRefused });
+    if (!plan.warn) return;
+    ev.preventDefault();
+    ev.returnValue = "";
+  });
   $("chat-clear").addEventListener("click", function () {
     if (!confirm(clearLocalConfirmText(
         chatTranscript.filter(function (e) {
