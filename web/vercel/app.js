@@ -13291,9 +13291,78 @@ function documentDownloadName(row) {
   /* The stem is capped, never the extension: a long
    * report.pdf must not save extensionless, and
    * 200 CJK/emoji units exceed the 255-byte name
-   * limit, so the budget is units and bytes. */
+   * limit, so the budget is units and bytes. A
+   * cluster the budget cannot hold whole drops
+   * whole: no altered last character (e for
+   * e-acute, a lone flag half, half a family). */
+  var PRE = "[\\u0600-\\u0605\\u06dd\\u070f" +
+    "\\u0890-\\u0891\\u08e2\\u0d4e\\u{110bd}" +
+    "\\u{110cd}\\u{111c0}-\\u{111c5}\\u{111c9}" +
+    "\\u{111d0}-\\u{111d5}\\u{10a06}-\\u{10a0b}" +
+    "\\u{10a15}\\u{10a38}-\\u{10a3a}\\u{10a3f}" +
+    "\\u{1bca0}-\\u{1bca3}\\u{1d173}-\\u{1d17a}" +
+    "\\u{113d1}\\u{1193f}\\u{11941}" +
+    "\\u{11a84}-\\u{11a89}\\u{11d46}\\u{11f02}]";
+  var EXT = "(?:\\p{M}|[\\u{1f3fb}-\\u{1f3ff}" +
+    "\\u{e0020}-\\u{e007f}\\uff9e\\uff9f" +
+    "\\u0e33\\u0eb3\\u200c])";
+  var LINK = "[\\u094d\\u09cd\\u0a4d\\u0acd" +
+    "\\u0b4d\\u0bcd\\u0c4d\\u0ccd\\u0d4d\\u0dca" +
+    "\\u1039\\u103a\\u1714\\u1734\\u17d1\\u17d2" +
+    "\\u1b45\\u1ba8\\u1bf3\\u2c4d\\ua98b" +
+    "\\u{11002}\\u{110b9}\\u{11133}\\u{11241}" +
+    "\\u{1134d}\\u{11442}\\u{114c2}\\u{115bf}" +
+    "\\u{1163f}\\u{116b6}\\u{11722}\\u{11932}" +
+    "\\u{11a47}\\u{11c3f}\\u{11d44}\\u{11d97}" +
+    "\\u1a60\\u1b44\\u1bab\\ua9c0\\uaaf6" +
+    "\\u{10a3f}\\u{113d0}\\u{1193e}\\u{11a99}" +
+    "\\u{11f42}]";
+  var BASE = "(?:[^\\s]" + EXT + "*(?:" + LINK +
+    "[^\\s]" + EXT + "*)*)";
+  var CLUSTER = new RegExp(
+    "(?:" + PRE + "*" + BASE + "(?:\\u200d" +
+    BASE + ")*\\u200d?" +
+    "|[\\u{1f1e6}-\\u{1f1ff}]{1,2}" +
+    "|[\\u1100-\\u115f\\ua960-\\ua97c]*" +
+    "(?:[\\u1160-\\u11a7\\ud7b0-\\ud7c6]+" +
+    "[\\u11a8-\\u11ff\\ud7fb-\\ud7ff]*" +
+    "|[\\uac00-\\ud7a3]" +
+    "[\\u11a8-\\u11ff\\ud7fb-\\ud7ff]*)" +
+    EXT + "*)$", "u");
+  var dropCut = function (out, cut) {
+    if (!out || !cut) return out;
+    var extCut = new RegExp(
+      "^(?:" + EXT + "|\\u200d)$", "u").test(cut);
+    var ri = out.match(
+      /[\u{1f1e6}-\u{1f1ff}]+$/u);
+    if (/^[\u{1f1e6}-\u{1f1ff}]$/u.test(cut) &&
+        ri && ri[0].length % 4 === 2) {
+      return out.slice(0, -2);
+    }
+    if (new RegExp(PRE + "+$", "u").test(out) &&
+        !extCut) {
+      return out.replace(
+        new RegExp(PRE + "+$", "u"), "");
+    }
+    if (/\u200c$/.test(out) && !extCut) {
+      return out.replace(/\u200c+$/, "");
+    }
+    var hangul =
+      /[\u1100-\u115f\ua960-\ua97c]$/.test(out) &&
+      /^[\u1100-\u11ff\ud7b0-\ud7ff]/u.test(cut) ||
+      /[\u1160-\u11a7\ud7b0-\ud7c6\uac00-\ud7a3]$/
+        .test(out) &&
+      /^[\u1160-\u11ff\ud7b0-\ud7ff]/u.test(cut);
+    if (extCut || hangul ||
+        /\u200d$/.test(out) ||
+        new RegExp(LINK + "$", "u").test(out) &&
+        /^\p{L}$/u.test(cut)) {
+      return out.replace(CLUSTER, "");
+    }
+    return out;
+  };
   var clean = function (s, maxUnits, maxBytes) {
-    var out = "", bytes = 0;
+    var out = "", bytes = 0, cut = "";
     for (var i = 0; i < s.length; i += 1) {
       var ch = s.charAt(i);
       var code = s.charCodeAt(i);
@@ -13315,7 +13384,10 @@ function documentDownloadName(row) {
           continue;
         }
         if (out.length + 2 > maxUnits ||
-            bytes + 4 > maxBytes) break;
+            bytes + 4 > maxBytes) {
+          cut = ch + s.charAt(i);
+          break;
+        }
         out += ch + s.charAt(i);
         bytes += 4;
         continue;
@@ -13337,13 +13409,16 @@ function documentDownloadName(row) {
       var size = code < 0x80 ? 1 :
         code < 0x800 ? 2 : 3;
       if (out.length + 1 > maxUnits ||
-          bytes + size > maxBytes) break;
+          bytes + size > maxBytes) {
+        cut = ch;
+        break;
+      }
       bytes += size;
       out += (ch === "/" || code === 92 ||
         code < 32 || code === 127 ||
         '<>:"|?*'.indexOf(ch) >= 0) ? "-" : ch;
     }
-    return out;
+    return dropCut(out, cut);
   };
   var ext = "", stemRaw = raw;
   var match = raw.match(
@@ -13499,9 +13574,78 @@ function imageDownloadName(row) {
   /* The stem is capped, never the extension: a long
    * report.pdf must not save extensionless, and
    * 200 CJK/emoji units exceed the 255-byte name
-   * limit, so the budget is units and bytes. */
+   * limit, so the budget is units and bytes. A
+   * cluster the budget cannot hold whole drops
+   * whole: no altered last character (e for
+   * e-acute, a lone flag half, half a family). */
+  var PRE = "[\\u0600-\\u0605\\u06dd\\u070f" +
+    "\\u0890-\\u0891\\u08e2\\u0d4e\\u{110bd}" +
+    "\\u{110cd}\\u{111c0}-\\u{111c5}\\u{111c9}" +
+    "\\u{111d0}-\\u{111d5}\\u{10a06}-\\u{10a0b}" +
+    "\\u{10a15}\\u{10a38}-\\u{10a3a}\\u{10a3f}" +
+    "\\u{1bca0}-\\u{1bca3}\\u{1d173}-\\u{1d17a}" +
+    "\\u{113d1}\\u{1193f}\\u{11941}" +
+    "\\u{11a84}-\\u{11a89}\\u{11d46}\\u{11f02}]";
+  var EXT = "(?:\\p{M}|[\\u{1f3fb}-\\u{1f3ff}" +
+    "\\u{e0020}-\\u{e007f}\\uff9e\\uff9f" +
+    "\\u0e33\\u0eb3\\u200c])";
+  var LINK = "[\\u094d\\u09cd\\u0a4d\\u0acd" +
+    "\\u0b4d\\u0bcd\\u0c4d\\u0ccd\\u0d4d\\u0dca" +
+    "\\u1039\\u103a\\u1714\\u1734\\u17d1\\u17d2" +
+    "\\u1b45\\u1ba8\\u1bf3\\u2c4d\\ua98b" +
+    "\\u{11002}\\u{110b9}\\u{11133}\\u{11241}" +
+    "\\u{1134d}\\u{11442}\\u{114c2}\\u{115bf}" +
+    "\\u{1163f}\\u{116b6}\\u{11722}\\u{11932}" +
+    "\\u{11a47}\\u{11c3f}\\u{11d44}\\u{11d97}" +
+    "\\u1a60\\u1b44\\u1bab\\ua9c0\\uaaf6" +
+    "\\u{10a3f}\\u{113d0}\\u{1193e}\\u{11a99}" +
+    "\\u{11f42}]";
+  var BASE = "(?:[^\\s]" + EXT + "*(?:" + LINK +
+    "[^\\s]" + EXT + "*)*)";
+  var CLUSTER = new RegExp(
+    "(?:" + PRE + "*" + BASE + "(?:\\u200d" +
+    BASE + ")*\\u200d?" +
+    "|[\\u{1f1e6}-\\u{1f1ff}]{1,2}" +
+    "|[\\u1100-\\u115f\\ua960-\\ua97c]*" +
+    "(?:[\\u1160-\\u11a7\\ud7b0-\\ud7c6]+" +
+    "[\\u11a8-\\u11ff\\ud7fb-\\ud7ff]*" +
+    "|[\\uac00-\\ud7a3]" +
+    "[\\u11a8-\\u11ff\\ud7fb-\\ud7ff]*)" +
+    EXT + "*)$", "u");
+  var dropCut = function (out, cut) {
+    if (!out || !cut) return out;
+    var extCut = new RegExp(
+      "^(?:" + EXT + "|\\u200d)$", "u").test(cut);
+    var ri = out.match(
+      /[\u{1f1e6}-\u{1f1ff}]+$/u);
+    if (/^[\u{1f1e6}-\u{1f1ff}]$/u.test(cut) &&
+        ri && ri[0].length % 4 === 2) {
+      return out.slice(0, -2);
+    }
+    if (new RegExp(PRE + "+$", "u").test(out) &&
+        !extCut) {
+      return out.replace(
+        new RegExp(PRE + "+$", "u"), "");
+    }
+    if (/\u200c$/.test(out) && !extCut) {
+      return out.replace(/\u200c+$/, "");
+    }
+    var hangul =
+      /[\u1100-\u115f\ua960-\ua97c]$/.test(out) &&
+      /^[\u1100-\u11ff\ud7b0-\ud7ff]/u.test(cut) ||
+      /[\u1160-\u11a7\ud7b0-\ud7c6\uac00-\ud7a3]$/
+        .test(out) &&
+      /^[\u1160-\u11ff\ud7b0-\ud7ff]/u.test(cut);
+    if (extCut || hangul ||
+        /\u200d$/.test(out) ||
+        new RegExp(LINK + "$", "u").test(out) &&
+        /^\p{L}$/u.test(cut)) {
+      return out.replace(CLUSTER, "");
+    }
+    return out;
+  };
   var clean = function (s, maxUnits, maxBytes) {
-    var out = "", bytes = 0;
+    var out = "", bytes = 0, cut = "";
     for (var i = 0; i < s.length; i += 1) {
       var ch = s.charAt(i);
       var code = s.charCodeAt(i);
@@ -13523,7 +13667,10 @@ function imageDownloadName(row) {
           continue;
         }
         if (out.length + 2 > maxUnits ||
-            bytes + 4 > maxBytes) break;
+            bytes + 4 > maxBytes) {
+          cut = ch + s.charAt(i);
+          break;
+        }
         out += ch + s.charAt(i);
         bytes += 4;
         continue;
@@ -13545,13 +13692,16 @@ function imageDownloadName(row) {
       var size = code < 0x80 ? 1 :
         code < 0x800 ? 2 : 3;
       if (out.length + 1 > maxUnits ||
-          bytes + size > maxBytes) break;
+          bytes + size > maxBytes) {
+        cut = ch;
+        break;
+      }
       bytes += size;
       out += (ch === "/" || code === 92 ||
         code < 32 || code === 127 ||
         '<>:"|?*'.indexOf(ch) >= 0) ? "-" : ch;
     }
-    return out;
+    return dropCut(out, cut);
   };
   var ext = "", stemRaw = raw;
   var match = raw.match(
@@ -13707,9 +13857,78 @@ function videoDownloadName(row) {
   /* The stem is capped, never the extension: a long
    * report.pdf must not save extensionless, and
    * 200 CJK/emoji units exceed the 255-byte name
-   * limit, so the budget is units and bytes. */
+   * limit, so the budget is units and bytes. A
+   * cluster the budget cannot hold whole drops
+   * whole: no altered last character (e for
+   * e-acute, a lone flag half, half a family). */
+  var PRE = "[\\u0600-\\u0605\\u06dd\\u070f" +
+    "\\u0890-\\u0891\\u08e2\\u0d4e\\u{110bd}" +
+    "\\u{110cd}\\u{111c0}-\\u{111c5}\\u{111c9}" +
+    "\\u{111d0}-\\u{111d5}\\u{10a06}-\\u{10a0b}" +
+    "\\u{10a15}\\u{10a38}-\\u{10a3a}\\u{10a3f}" +
+    "\\u{1bca0}-\\u{1bca3}\\u{1d173}-\\u{1d17a}" +
+    "\\u{113d1}\\u{1193f}\\u{11941}" +
+    "\\u{11a84}-\\u{11a89}\\u{11d46}\\u{11f02}]";
+  var EXT = "(?:\\p{M}|[\\u{1f3fb}-\\u{1f3ff}" +
+    "\\u{e0020}-\\u{e007f}\\uff9e\\uff9f" +
+    "\\u0e33\\u0eb3\\u200c])";
+  var LINK = "[\\u094d\\u09cd\\u0a4d\\u0acd" +
+    "\\u0b4d\\u0bcd\\u0c4d\\u0ccd\\u0d4d\\u0dca" +
+    "\\u1039\\u103a\\u1714\\u1734\\u17d1\\u17d2" +
+    "\\u1b45\\u1ba8\\u1bf3\\u2c4d\\ua98b" +
+    "\\u{11002}\\u{110b9}\\u{11133}\\u{11241}" +
+    "\\u{1134d}\\u{11442}\\u{114c2}\\u{115bf}" +
+    "\\u{1163f}\\u{116b6}\\u{11722}\\u{11932}" +
+    "\\u{11a47}\\u{11c3f}\\u{11d44}\\u{11d97}" +
+    "\\u1a60\\u1b44\\u1bab\\ua9c0\\uaaf6" +
+    "\\u{10a3f}\\u{113d0}\\u{1193e}\\u{11a99}" +
+    "\\u{11f42}]";
+  var BASE = "(?:[^\\s]" + EXT + "*(?:" + LINK +
+    "[^\\s]" + EXT + "*)*)";
+  var CLUSTER = new RegExp(
+    "(?:" + PRE + "*" + BASE + "(?:\\u200d" +
+    BASE + ")*\\u200d?" +
+    "|[\\u{1f1e6}-\\u{1f1ff}]{1,2}" +
+    "|[\\u1100-\\u115f\\ua960-\\ua97c]*" +
+    "(?:[\\u1160-\\u11a7\\ud7b0-\\ud7c6]+" +
+    "[\\u11a8-\\u11ff\\ud7fb-\\ud7ff]*" +
+    "|[\\uac00-\\ud7a3]" +
+    "[\\u11a8-\\u11ff\\ud7fb-\\ud7ff]*)" +
+    EXT + "*)$", "u");
+  var dropCut = function (out, cut) {
+    if (!out || !cut) return out;
+    var extCut = new RegExp(
+      "^(?:" + EXT + "|\\u200d)$", "u").test(cut);
+    var ri = out.match(
+      /[\u{1f1e6}-\u{1f1ff}]+$/u);
+    if (/^[\u{1f1e6}-\u{1f1ff}]$/u.test(cut) &&
+        ri && ri[0].length % 4 === 2) {
+      return out.slice(0, -2);
+    }
+    if (new RegExp(PRE + "+$", "u").test(out) &&
+        !extCut) {
+      return out.replace(
+        new RegExp(PRE + "+$", "u"), "");
+    }
+    if (/\u200c$/.test(out) && !extCut) {
+      return out.replace(/\u200c+$/, "");
+    }
+    var hangul =
+      /[\u1100-\u115f\ua960-\ua97c]$/.test(out) &&
+      /^[\u1100-\u11ff\ud7b0-\ud7ff]/u.test(cut) ||
+      /[\u1160-\u11a7\ud7b0-\ud7c6\uac00-\ud7a3]$/
+        .test(out) &&
+      /^[\u1160-\u11ff\ud7b0-\ud7ff]/u.test(cut);
+    if (extCut || hangul ||
+        /\u200d$/.test(out) ||
+        new RegExp(LINK + "$", "u").test(out) &&
+        /^\p{L}$/u.test(cut)) {
+      return out.replace(CLUSTER, "");
+    }
+    return out;
+  };
   var clean = function (s, maxUnits, maxBytes) {
-    var out = "", bytes = 0;
+    var out = "", bytes = 0, cut = "";
     for (var i = 0; i < s.length; i += 1) {
       var ch = s.charAt(i);
       var code = s.charCodeAt(i);
@@ -13731,7 +13950,10 @@ function videoDownloadName(row) {
           continue;
         }
         if (out.length + 2 > maxUnits ||
-            bytes + 4 > maxBytes) break;
+            bytes + 4 > maxBytes) {
+          cut = ch + s.charAt(i);
+          break;
+        }
         out += ch + s.charAt(i);
         bytes += 4;
         continue;
@@ -13753,13 +13975,16 @@ function videoDownloadName(row) {
       var size = code < 0x80 ? 1 :
         code < 0x800 ? 2 : 3;
       if (out.length + 1 > maxUnits ||
-          bytes + size > maxBytes) break;
+          bytes + size > maxBytes) {
+        cut = ch;
+        break;
+      }
       bytes += size;
       out += (ch === "/" || code === 92 ||
         code < 32 || code === 127 ||
         '<>:"|?*'.indexOf(ch) >= 0) ? "-" : ch;
     }
-    return out;
+    return dropCut(out, cut);
   };
   var ext = "", stemRaw = raw;
   var match = raw.match(
@@ -24609,9 +24834,78 @@ function lightboxDownloadName(m) {
   /* The stem is capped, never the extension: a long
    * report.pdf must not save extensionless, and
    * 200 CJK/emoji units exceed the 255-byte name
-   * limit, so the budget is units and bytes. */
+   * limit, so the budget is units and bytes. A
+   * cluster the budget cannot hold whole drops
+   * whole: no altered last character (e for
+   * e-acute, a lone flag half, half a family). */
+  var PRE = "[\\u0600-\\u0605\\u06dd\\u070f" +
+    "\\u0890-\\u0891\\u08e2\\u0d4e\\u{110bd}" +
+    "\\u{110cd}\\u{111c0}-\\u{111c5}\\u{111c9}" +
+    "\\u{111d0}-\\u{111d5}\\u{10a06}-\\u{10a0b}" +
+    "\\u{10a15}\\u{10a38}-\\u{10a3a}\\u{10a3f}" +
+    "\\u{1bca0}-\\u{1bca3}\\u{1d173}-\\u{1d17a}" +
+    "\\u{113d1}\\u{1193f}\\u{11941}" +
+    "\\u{11a84}-\\u{11a89}\\u{11d46}\\u{11f02}]";
+  var EXT = "(?:\\p{M}|[\\u{1f3fb}-\\u{1f3ff}" +
+    "\\u{e0020}-\\u{e007f}\\uff9e\\uff9f" +
+    "\\u0e33\\u0eb3\\u200c])";
+  var LINK = "[\\u094d\\u09cd\\u0a4d\\u0acd" +
+    "\\u0b4d\\u0bcd\\u0c4d\\u0ccd\\u0d4d\\u0dca" +
+    "\\u1039\\u103a\\u1714\\u1734\\u17d1\\u17d2" +
+    "\\u1b45\\u1ba8\\u1bf3\\u2c4d\\ua98b" +
+    "\\u{11002}\\u{110b9}\\u{11133}\\u{11241}" +
+    "\\u{1134d}\\u{11442}\\u{114c2}\\u{115bf}" +
+    "\\u{1163f}\\u{116b6}\\u{11722}\\u{11932}" +
+    "\\u{11a47}\\u{11c3f}\\u{11d44}\\u{11d97}" +
+    "\\u1a60\\u1b44\\u1bab\\ua9c0\\uaaf6" +
+    "\\u{10a3f}\\u{113d0}\\u{1193e}\\u{11a99}" +
+    "\\u{11f42}]";
+  var BASE = "(?:[^\\s]" + EXT + "*(?:" + LINK +
+    "[^\\s]" + EXT + "*)*)";
+  var CLUSTER = new RegExp(
+    "(?:" + PRE + "*" + BASE + "(?:\\u200d" +
+    BASE + ")*\\u200d?" +
+    "|[\\u{1f1e6}-\\u{1f1ff}]{1,2}" +
+    "|[\\u1100-\\u115f\\ua960-\\ua97c]*" +
+    "(?:[\\u1160-\\u11a7\\ud7b0-\\ud7c6]+" +
+    "[\\u11a8-\\u11ff\\ud7fb-\\ud7ff]*" +
+    "|[\\uac00-\\ud7a3]" +
+    "[\\u11a8-\\u11ff\\ud7fb-\\ud7ff]*)" +
+    EXT + "*)$", "u");
+  var dropCut = function (out, cut) {
+    if (!out || !cut) return out;
+    var extCut = new RegExp(
+      "^(?:" + EXT + "|\\u200d)$", "u").test(cut);
+    var ri = out.match(
+      /[\u{1f1e6}-\u{1f1ff}]+$/u);
+    if (/^[\u{1f1e6}-\u{1f1ff}]$/u.test(cut) &&
+        ri && ri[0].length % 4 === 2) {
+      return out.slice(0, -2);
+    }
+    if (new RegExp(PRE + "+$", "u").test(out) &&
+        !extCut) {
+      return out.replace(
+        new RegExp(PRE + "+$", "u"), "");
+    }
+    if (/\u200c$/.test(out) && !extCut) {
+      return out.replace(/\u200c+$/, "");
+    }
+    var hangul =
+      /[\u1100-\u115f\ua960-\ua97c]$/.test(out) &&
+      /^[\u1100-\u11ff\ud7b0-\ud7ff]/u.test(cut) ||
+      /[\u1160-\u11a7\ud7b0-\ud7c6\uac00-\ud7a3]$/
+        .test(out) &&
+      /^[\u1160-\u11ff\ud7b0-\ud7ff]/u.test(cut);
+    if (extCut || hangul ||
+        /\u200d$/.test(out) ||
+        new RegExp(LINK + "$", "u").test(out) &&
+        /^\p{L}$/u.test(cut)) {
+      return out.replace(CLUSTER, "");
+    }
+    return out;
+  };
   var clean = function (s, maxUnits, maxBytes) {
-    var out = "", bytes = 0;
+    var out = "", bytes = 0, cut = "";
     for (var i = 0; i < s.length; i += 1) {
       var ch = s.charAt(i);
       var code = s.charCodeAt(i);
@@ -24633,7 +24927,10 @@ function lightboxDownloadName(m) {
           continue;
         }
         if (out.length + 2 > maxUnits ||
-            bytes + 4 > maxBytes) break;
+            bytes + 4 > maxBytes) {
+          cut = ch + s.charAt(i);
+          break;
+        }
         out += ch + s.charAt(i);
         bytes += 4;
         continue;
@@ -24655,13 +24952,16 @@ function lightboxDownloadName(m) {
       var size = code < 0x80 ? 1 :
         code < 0x800 ? 2 : 3;
       if (out.length + 1 > maxUnits ||
-          bytes + size > maxBytes) break;
+          bytes + size > maxBytes) {
+        cut = ch;
+        break;
+      }
       bytes += size;
       out += (ch === "/" || code === 92 ||
         code < 32 || code === 127 ||
         '<>:"|?*'.indexOf(ch) >= 0) ? "-" : ch;
     }
-    return out;
+    return dropCut(out, cut);
   };
   var ext = "", stemRaw = raw;
   var match = raw.match(
