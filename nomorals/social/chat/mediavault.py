@@ -27,6 +27,12 @@ sharpens:
   timeline stays honest about what was there.
 * **Dedupe by content.** The same bytes vaulted twice are one entry
   (sha256), however many chats forwarded them.
+* **Quota evicts soft, pins are keeps.** ``NM_MEDIAVAULT_QUOTA_MB``
+  caps live bytes (unset = unlimited); over quota, expired entries
+  sweep first, then oldest unpinned entries evict in consent tiers
+  (declined, pending, granted, owner last) as soft tombstones that
+  may vault again. Pinned highlights never expire and never evict;
+  an arrival that cannot fit without breaking a pin refuses.
 
 Storage: SQLite under the NM_HOME seam (``social/mediavault.db``) +
 vault copies under ``social/mediavault/`` — the voice_notes shape.
@@ -113,7 +119,12 @@ class MediaVaultStore:
 
     def __init__(self, db_path: str | None = None,
                  vault_dir: str | None = None,
-                 now_fn: Callable[[], float] = time.time):
+                 now_fn: Callable[[], float] = time.time,
+                 quota_bytes: int | None = None):
+        # None = NM_MEDIAVAULT_QUOTA_MB env (unset/0 = unlimited:
+        # no artificial cap by default, the owner arms it for a
+        # small-disk box); an int pins the quota programmatically.
+        self._quota_bytes = quota_bytes
         self._db_path = db_path or str(
             nm_path("social", "mediavault.db"))
         self._vault = vault_dir or str(
@@ -188,6 +199,9 @@ class MediaVaultStore:
                 live = dict(live)
                 live["deduped"] = True
                 return live
+        evicted = 0
+        if file_path:
+            evicted = self._make_room(os.path.getsize(file_path))
         entry_id = uuid.uuid4().hex[:10]
         vault_path = ""
         size = 0
@@ -199,7 +213,7 @@ class MediaVaultStore:
         if not consent:
             consent = "owner" if sender_is_owner else "pending"
         expires = now + ttl_days * 86400 if ttl_days else 0.0
-        return self._insert(
+        entry = self._insert(
             entry_id=entry_id, kind=kind, chat_key=chat_key,
             sender=sender, caption=caption, transcript=transcript,
             vault_path=vault_path, sha256=digest, size=size,
@@ -207,6 +221,9 @@ class MediaVaultStore:
             source_ref=source_ref, consent=consent, state="live",
             tombstone_reason="", created_at=now,
             expires_at=expires, deleted_at=0.0)
+        if evicted:
+            entry["quota_evicted"] = evicted
+        return entry
 
     def _insert(self, entry_id: str = "", **fields: Any) -> dict:
         entry = {"id": entry_id or uuid.uuid4().hex[:10],
@@ -312,7 +329,9 @@ class MediaVaultStore:
                 "live": sum(r["n"] for r in live),
                 "tombstones": tombs, "pending_consent": pending,
                 "pinned": pinned,
-                "expiring_7d": len(self.expiring(days=7))}
+                "expiring_7d": len(self.expiring(days=7)),
+                **self._quota_fields(
+                    sum(r["b"] for r in live))}
 
     # ── highlights + context threads ────────────────────────────
 
@@ -464,6 +483,109 @@ class MediaVaultStore:
             self._tombstone(dict(row), "expired")
         return len(rows)
 
+    # ── quota ───────────────────────────────────────────────────
+    # Auto-ingest copies up to NM_MEDIAVAULT_MAX_MB per item with
+    # no total bound — on a phone disk that fills the box. The
+    # quota (NM_MEDIAVAULT_QUOTA_MB, unset = unlimited) caps live
+    # bytes: expired entries sweep first, then oldest unpinned
+    # entries evict soft (re-vaultable, never a hard ban) in
+    # consent tiers — declined, pending, granted, owner last.
+    # Pinned highlights are keeps: never evicted, exactly as
+    # they never expire. When only pinned bytes block the fit,
+    # the arrival refuses in words instead of breaking the keep.
+
+    def _quota(self) -> int:
+        if self._quota_bytes is not None:
+            return max(0, int(self._quota_bytes))
+        try:
+            mb = float(os.environ.get(
+                "NM_MEDIAVAULT_QUOTA_MB", "") or 0)
+        except ValueError:
+            mb = 0.0
+        return max(0, int(mb * 1024 * 1024))
+
+    def _live_bytes(self) -> int:
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT COALESCE(SUM(size),0) b FROM mediavault "
+                "WHERE state='live'").fetchone()["b"]
+
+    def _quota_fields(self, used: int) -> dict[str, Any]:
+        quota = self._quota()
+        with self._conn() as conn:
+            evictable = conn.execute(
+                "SELECT COALESCE(SUM(size),0) b FROM mediavault "
+                "WHERE state='live' AND pinned=0"
+            ).fetchone()["b"]
+        return {"quota_bytes": quota, "quota_used": used,
+                "quota_headroom": (quota - used) if quota else None,
+                "evictable_bytes": evictable}
+
+    def _make_room(self, incoming: int) -> int:
+        """Evict until ``incoming`` fits the quota; returns the
+        evicted count. Raises VaultRefused when it cannot fit
+        without breaking a pin (or can never fit at all)."""
+        quota = self._quota()
+        if not quota or incoming <= 0:
+            return 0
+        if incoming > quota:
+            raise VaultRefused(
+                f"that file alone ({incoming} bytes) exceeds the "
+                f"vault quota ({quota} bytes, "
+                "NM_MEDIAVAULT_QUOTA_MB) — nothing evicted "
+                "chasing a fit that can never happen")
+        self.sweep()  # expired bytes free before live eviction
+        # Refuse before evicting anyone when even evicting
+        # everything evictable cannot make it fit — a refused
+        # arrival never destroys vaulted media on its way out.
+        fields = self._quota_fields(self._live_bytes())
+        if (fields["quota_used"] - fields["evictable_bytes"]
+                + incoming > quota):
+            raise VaultRefused(
+                "the vault is at its quota "
+                f"({quota} bytes, NM_MEDIAVAULT_QUOTA_MB) "
+                "and everything that would have to go is "
+                "pinned — pinned highlights are keeps and "
+                "never evict; unpin or forget something, or "
+                "raise the quota (/mediavault quota)")
+        evicted = 0
+        while self._live_bytes() + incoming > quota:
+            with self._conn() as conn:
+                row = conn.execute(
+                    "SELECT * FROM mediavault WHERE state='live' "
+                    "AND pinned=0 AND size>0 ORDER BY "
+                    "CASE consent WHEN 'declined' THEN 0 "
+                    "WHEN 'pending' THEN 1 WHEN 'granted' THEN 2 "
+                    "ELSE 3 END, created_at ASC, rowid ASC "
+                    "LIMIT 1").fetchone()
+            if row is None:
+                raise VaultRefused(
+                    "the vault is at its quota "
+                    f"({quota} bytes, NM_MEDIAVAULT_QUOTA_MB) "
+                    "and everything left is pinned — pinned "
+                    "highlights are keeps and never evict; "
+                    "unpin or forget something, or raise the "
+                    "quota (/mediavault quota)")
+            self._tombstone(dict(row), "quota-evicted")
+            evicted += 1
+        return evicted
+
+    def quota_report(self, limit: int = 5) -> dict[str, Any]:
+        self.sweep()
+        used = self._live_bytes()
+        with self._conn() as conn:
+            pinned_bytes = conn.execute(
+                "SELECT COALESCE(SUM(size),0) b FROM mediavault "
+                "WHERE state='live' AND pinned=1"
+            ).fetchone()["b"]
+            largest = conn.execute(
+                "SELECT * FROM mediavault WHERE state='live' "
+                "AND size>0 ORDER BY size DESC, rowid ASC "
+                "LIMIT ?", (max(1, int(limit)),)).fetchall()
+        return {**self._quota_fields(used),
+                "pinned_bytes": pinned_bytes,
+                "largest": [dict(r) for r in largest]}
+
     def by_source_ref(self, source_ref: str) -> dict | None:
         if not source_ref:
             return None
@@ -505,7 +627,10 @@ class MediaVaultStore:
                                      "the vault never resurrects it",
                    "expired": "it expired and was tombstoned",
                    "owner-forgot": "you forgot it — vault it "
-                                   "again to resend"}.get(
+                                   "again to resend",
+                   "quota-evicted": "it was evicted to make "
+                                    "quota room — vault it "
+                                    "again to resend"}.get(
                        entry["tombstone_reason"],
                        "it is a tombstone")
             return {"ok": False, "reason": why, "entry": entry}
@@ -751,10 +876,14 @@ def ingest_message(message: Any, *,
                                  "id": entry["id"],
                                  "source_ref": source_ref})
             else:
-                outcomes.append({
+                outcome = {
                     "status": "deduped" if entry.get("deduped")
                     else "vaulted",
-                    "id": entry["id"], "source_ref": source_ref})
+                    "id": entry["id"], "source_ref": source_ref}
+                if entry.get("quota_evicted"):
+                    outcome["quota_evicted"] = \
+                        entry["quota_evicted"]
+                outcomes.append(outcome)
                 live_ids.append(entry["id"])
         except VaultRefused as exc:
             outcomes.append({"status": "refused",
@@ -824,6 +953,14 @@ def _buttons(entry: dict) -> list[str]:
     ]
 
 
+def _human_bytes(n: int) -> str:
+    for unit, step in (("GB", 1024 ** 3), ("MB", 1024 ** 2),
+                       ("KB", 1024)):
+        if abs(n) >= step:
+            return f"{n / step:.1f} {unit}"
+    return f"{n} bytes"
+
+
 def _usage() -> str:
     return (
         "🗄️ MediaVault — your voice/media timeline\n"
@@ -845,6 +982,9 @@ def _usage() -> str:
         "expires)\n"
         "• Expiring soon: `/mediavault expiring`\n"
         "• Pending consent: `/mediavault consent`\n"
+        "• Disk quota: `/mediavault quota` "
+        "(NM_MEDIAVAULT_QUOTA_MB caps live bytes; pinned "
+        "never evicts)\n"
         "• Vault stats: `/mediavault stats`\n"
         "Inbound media vaults itself at arrival "
         "(NM_MEDIAVAULT_INGEST=off stops it); view-once and "
@@ -926,8 +1066,15 @@ def control_mediavault(tail: str = "", context: Any = None, *,
                 return (f"already vaulted as [{entry['id']}] — "
                         "same bytes, one entry.\n"
                         + _line(entry))
+            evict_note = (
+                f"\n(quota made room: {entry['quota_evicted']} "
+                "oldest unpinned entr"
+                + ("y" if entry["quota_evicted"] == 1 else "ies")
+                + " evicted soft — `/mediavault quota`)"
+                if entry.get("quota_evicted") else "")
             return (f"🗄️ vaulted [{entry['id']}] "
-                    f"{entry['kind']}.\n" + _line(entry) + "\n"
+                    f"{entry['kind']}.\n" + _line(entry)
+                    + evict_note + "\n"
                     + "\n".join(_buttons(entry)))
         if verb == "show":
             entry = s.get(rest.split()[0]) if rest else None
@@ -1077,6 +1224,42 @@ def control_mediavault(tail: str = "", context: Any = None, *,
             return (f"swept {n} expired entr"
                     + ("y" if n == 1 else "ies")
                     + " into tombstones.")
+        if verb == "quota":
+            rep_q = s.quota_report()
+            used = _human_bytes(rep_q["quota_used"])
+            if rep_q["quota_bytes"]:
+                head = (f"🗄️ vault quota: {used} of "
+                        f"{_human_bytes(rep_q['quota_bytes'])} "
+                        f"used, {_human_bytes(max(0, rep_q['quota_headroom']))} "
+                        "headroom (NM_MEDIAVAULT_QUOTA_MB). "
+                        "Over quota, oldest unpinned entries "
+                        "evict soft — declined first, owner "
+                        "last; pinned highlights never evict.")
+            else:
+                head = (f"🗄️ vault quota: unlimited — {used} "
+                        "vaulted, no cap armed. Set "
+                        "NM_MEDIAVAULT_QUOTA_MB to cap live "
+                        "bytes on a small disk; pinned "
+                        "highlights would still never evict.")
+            lines = [head,
+                     f"pinned keeps: "
+                     f"{_human_bytes(rep_q['pinned_bytes'])} · "
+                     f"evictable: "
+                     f"{_human_bytes(rep_q['evictable_bytes'])}"]
+            if rep_q["largest"]:
+                lines += ["", "largest entries:"]
+                for row in rep_q["largest"]:
+                    lines.append(
+                        _line(row)
+                        + f"\n   {_human_bytes(row['size'])}"
+                        + (" · 📌 pinned keep"
+                           if row["pinned"] else ""))
+                    if not row["pinned"]:
+                        lines.append(
+                            f"• Keep it: `/mediavault pin "
+                            f"{row['id']}` · Free it: "
+                            f"`/mediavault forget {row['id']}`")
+            return "\n".join(lines)
         if verb == "stats":
             st = s.stats()
             kinds = ", ".join(f"{k} {v}" for k, v in
@@ -1087,9 +1270,17 @@ def control_mediavault(tail: str = "", context: Any = None, *,
                     f"{st['pinned']} pinned highlight(s) kept, "
                     f"{st['expiring_7d']} expiring within 7 days, "
                     f"{st['pending_consent']} waiting on consent, "
-                    f"{st['tombstones']} tombstone(s) kept honest.\n"
-                    "• Pin before it goes: "
-                    "`/mediavault expiring`")
+                    f"{st['tombstones']} tombstone(s) kept honest."
+                    + (f" Quota: {_human_bytes(st['bytes'])} of "
+                       f"{_human_bytes(st['quota_bytes'])} "
+                       f"({_human_bytes(max(0, st['quota_headroom']))} "
+                       "headroom)."
+                       if st["quota_bytes"] else
+                       " Quota: unlimited "
+                       "(NM_MEDIAVAULT_QUOTA_MB arms a cap).")
+                    + "\n• Pin before it goes: "
+                    "`/mediavault expiring` · Disk: "
+                    "`/mediavault quota`")
         return _usage()
     except VaultRefused as exc:
         return f"🗄️ vault refused: {exc}."

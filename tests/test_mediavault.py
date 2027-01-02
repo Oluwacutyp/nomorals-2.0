@@ -553,3 +553,140 @@ def test_expiring_discovery_and_stats(store, tmp_path):
     assert "kept" in control_mediavault(f"pin {soon['id']}",
                                          store=store)
     assert store.expiring(days=7) == []
+
+
+def _quota_store(tmp_path, quota_bytes):
+    clock = [1_800_000_000.0]
+    s = MediaVaultStore(db_path=str(tmp_path / "q.db"),
+                        vault_dir=str(tmp_path / "qvault"),
+                        now_fn=lambda: clock[0],
+                        quota_bytes=quota_bytes)
+    s.clock = clock
+    return s
+
+
+def test_quota_evicts_oldest_unpinned_soft(tmp_path):
+    s = _quota_store(tmp_path, 100)
+    a = s.record(kind="photo", chat_key="tg:1", sender="Ada",
+                 caption="oldest",
+                 file_path=_file(tmp_path, "a.jpg", b"a" * 60))
+    s.clock[0] += 10
+    b = s.record(kind="photo", chat_key="tg:1", sender="Ada",
+                 caption="newer",
+                 file_path=_file(tmp_path, "b.jpg", b"b" * 60))
+    assert b.get("quota_evicted") == 1
+    gone = s.get(a["id"])
+    assert gone["state"] == "tombstone"
+    assert gone["tombstone_reason"] == "quota-evicted"
+    assert not os.path.exists(a["vault_path"])
+    assert s.get(b["id"])["state"] == "live"
+    # Soft eviction is not a ban: same bytes vault again
+    # (evicting b in turn), unlike view-once/sender-deleted.
+    again = s.record(kind="photo", chat_key="tg:1", sender="Ada",
+                     file_path=_file(tmp_path, "a2.jpg", b"a" * 60))
+    assert again["state"] == "live" and again["id"] != a["id"]
+
+
+def test_quota_pinned_never_evicted_and_refusals_honest(tmp_path):
+    s = _quota_store(tmp_path, 100)
+    kept = s.record(kind="photo", chat_key="tg:1",
+                    sender_is_owner=True, caption="highlight",
+                    file_path=_file(tmp_path, "k.jpg", b"k" * 60))
+    s.set_pinned(kept["id"], True)
+    with pytest.raises(VaultRefused, match="pinned"):
+        s.record(kind="photo", chat_key="tg:1", sender="Ada",
+                 file_path=_file(tmp_path, "x.jpg", b"x" * 60))
+    assert s.get(kept["id"])["state"] == "live"
+    assert os.path.exists(kept["vault_path"])
+    # An item bigger than the whole quota refuses without
+    # evicting anything to chase a fit that can never happen.
+    with pytest.raises(VaultRefused, match="quota"):
+        s.record(kind="video", chat_key="tg:1", sender="Ada",
+                 file_path=_file(tmp_path, "big.mp4", b"z" * 150))
+    assert s.get(kept["id"])["state"] == "live"
+    # Dedupe is free: same bytes under a full quota charge
+    # nothing and evict nothing.
+    dupe = s.record(kind="photo", chat_key="tg:2",
+                    file_path=_file(tmp_path, "k2.jpg", b"k" * 60))
+    assert dupe["id"] == kept["id"] and dupe.get("deduped")
+
+
+def test_quota_consent_tiers_and_expired_swept_first(tmp_path):
+    s = _quota_store(tmp_path, 180)
+    owner = s.record(kind="photo", chat_key="tg:1",
+                     sender_is_owner=True, caption="mine",
+                     file_path=_file(tmp_path, "o.jpg", b"o" * 60))
+    s.clock[0] += 10
+    pending = s.record(kind="photo", chat_key="tg:1", sender="Ada",
+                       caption="pending",
+                       file_path=_file(tmp_path, "p.jpg", b"p" * 60))
+    s.clock[0] += 10
+    declined = s.record(kind="photo", chat_key="tg:1", sender="Bo",
+                        caption="declined",
+                        file_path=_file(tmp_path, "d.jpg", b"d" * 60))
+    s.set_consent(declined["id"], "declined")
+    s.clock[0] += 10
+    s.record(kind="photo", chat_key="tg:1", sender="Cy",
+             caption="incoming",
+             file_path=_file(tmp_path, "i.jpg", b"i" * 60))
+    # Newest but declined goes first; owner + pending stay.
+    assert s.get(declined["id"])["tombstone_reason"] == \
+        "quota-evicted"
+    assert s.get(owner["id"])["state"] == "live"
+    assert s.get(pending["id"])["state"] == "live"
+    # Expired entries are swept before any live eviction.
+    s2 = _quota_store(tmp_path / "two", 120)
+    dying = s2.record(kind="voice", chat_key="tg:1", sender="Ada",
+                      ttl_days=1, caption="dying",
+                      file_path=_file(tmp_path, "v.ogg", b"v" * 60))
+    alive = s2.record(kind="voice", chat_key="tg:1", sender="Ada",
+                      caption="alive",
+                      file_path=_file(tmp_path, "w.ogg", b"w" * 60))
+    s2.clock[0] += 2 * 86400
+    s2.record(kind="voice", chat_key="tg:1", sender="Ada",
+              caption="fresh",
+              file_path=_file(tmp_path, "f.ogg", b"f" * 60))
+    assert s2.get(dying["id"])["tombstone_reason"] == "expired"
+    assert s2.get(alive["id"])["state"] == "live"
+
+
+def test_quota_report_stats_env_and_surface(store, tmp_path,
+                                            monkeypatch):
+    # Default: unlimited, honestly named with its knob.
+    st = store.stats()
+    assert st["quota_bytes"] == 0 and st["quota_headroom"] is None
+    out = control_mediavault("quota", store=store)
+    assert "unlimited" in out and "NM_MEDIAVAULT_QUOTA_MB" in out
+    # Env knob arms enforcement + reporting.
+    monkeypatch.setenv("NM_MEDIAVAULT_QUOTA_MB", "0.001")
+    e = store.record(kind="photo", chat_key="tg:1", sender="Ada",
+                     caption="biggest thing",
+                     file_path=_file(tmp_path, "m.jpg", b"m" * 500))
+    st = store.stats()
+    assert st["quota_bytes"] == int(0.001 * 1024 * 1024)
+    assert st["quota_headroom"] == st["quota_bytes"] - 500
+    assert st["evictable_bytes"] == 500
+    out = control_mediavault("quota", store=store)
+    assert "biggest thing" in out
+    assert f"/mediavault pin {e['id']}" in out
+    assert "quota" in control_mediavault("stats", store=store)
+
+
+def test_quota_refusal_evicts_nothing(tmp_path):
+    # Pinned 60 + pending 30, quota 100, incoming 60: even
+    # evicting the pending entry cannot make it fit, so the
+    # refusal must happen BEFORE any eviction — a refused
+    # arrival never destroys vaulted media on its way out.
+    s = _quota_store(tmp_path, 100)
+    kept = s.record(kind="photo", chat_key="tg:1",
+                    sender_is_owner=True,
+                    file_path=_file(tmp_path, "k.jpg", b"k" * 60))
+    s.set_pinned(kept["id"], True)
+    pending = s.record(kind="photo", chat_key="tg:1", sender="Ada",
+                       file_path=_file(tmp_path, "p.jpg", b"p" * 30))
+    with pytest.raises(VaultRefused, match="pinned"):
+        s.record(kind="photo", chat_key="tg:1", sender="Bo",
+                 file_path=_file(tmp_path, "x.jpg", b"x" * 60))
+    assert s.get(pending["id"])["state"] == "live"
+    assert os.path.exists(pending["vault_path"])
+    assert s.get(kept["id"])["state"] == "live"
