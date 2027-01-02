@@ -424,6 +424,37 @@ function storagePersistPlan(supported, already,
   return {request: true};
 }
 /* storage-persist:end */
+/* media-frugality:start — pure data-saver logic,
+ * node-tested by extraction, identical in both UIs.
+ * Every transcript player preloaded metadata and every
+ * thumbnail loaded eagerly, whatever the connection, so
+ * on a metered data-saver link (or 2g) merely opening a
+ * chat full of voice notes and videos fetched metadata
+ * and poster frames for all of them before the user
+ * asked to play anything. When the user has data saver
+ * on, or the link reports slow-2g/2g, players preload
+ * nothing and thumbnails load lazily; a normal, unknown
+ * or junk connection keeps today's behaviour exactly. */
+function mediaFrugalityPlan(saveData, effectiveType) {
+  if (saveData === true ||
+      effectiveType === "slow-2g" ||
+      effectiveType === "2g") {
+    return {preload: "none", lazyImages: true};
+  }
+  return {preload: "metadata", lazyImages: false};
+}
+/* media-frugality:end */
+  function devonMediaFrugality() {
+    try {
+      var c = (typeof navigator !== "undefined" &&
+        navigator.connection) || null;
+      return mediaFrugalityPlan(
+        c ? c.saveData : undefined,
+        c ? c.effectiveType : undefined);
+    } catch (e) {
+      return mediaFrugalityPlan(false, undefined);
+    }
+  }
   var STORAGE_PERSIST_ASKED_KEY =
     "devon.storage.persist.asked.v1";
   var storagePersistBusy = false;
@@ -20370,6 +20401,10 @@ function panelCacheLive(id,entries,floor){
             "View image full screen: " + mediaLabel);
           var thumb = el("img", "chat-media-img");
           thumb.alt = mediaLabel;
+          if (devonMediaFrugality().lazyImages) {
+            thumb.loading = "lazy";
+          }
+          thumb.decoding = "async";
           thumb.src = url;
           node.appendChild(thumb);
           (function (btn, mid) {
@@ -20382,7 +20417,7 @@ function panelCacheLive(id,entries,floor){
             inlinePlayerKey(String(media.id), kind));
           node.setAttribute("aria-label", mediaLabel);
           node.controls = true;
-          node.preload = "metadata";
+          node.preload = devonMediaFrugality().preload;
           speedBtn = wireAudioPlayer(node);
         } else if (kind === "video") {
           node = el("video", "chat-media-video");
@@ -20390,7 +20425,7 @@ function panelCacheLive(id,entries,floor){
             inlinePlayerKey(String(media.id), kind));
           node.setAttribute("aria-label", mediaLabel);
           node.controls = true;
-          node.preload = "metadata";
+          node.preload = devonMediaFrugality().preload;
           markInlineVideo(node);
           pipBtn = makePipButton(node);
         } else {
@@ -23402,6 +23437,10 @@ function viewFocusPlan(savedKey, view, keys) {
           galleryItemLabel(item));
         var img = document.createElement("img");
         img.alt = item.caption || item.name || "image";
+        if (devonMediaFrugality().lazyImages) {
+          img.loading = "lazy";
+        }
+        img.decoding = "async";
         img.style.maxWidth = "120px";
         btn.appendChild(img);
         (function (it, b, im) {

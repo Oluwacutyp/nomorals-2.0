@@ -18805,6 +18805,32 @@ function storagePersistPlan(supported, already,
   return {request: true};
 }
 /* storage-persist:end */
+/* media-frugality:start — pure data-saver logic,
+ * node-tested by extraction, identical in both UIs.
+ * Every transcript player preloaded metadata and every
+ * thumbnail loaded eagerly, whatever the connection, so
+ * on a metered data-saver link (or 2g) merely opening a
+ * chat full of voice notes and videos fetched metadata
+ * and poster frames for all of them before the user
+ * asked to play anything. When the user has data saver
+ * on, or the link reports slow-2g/2g, players preload
+ * nothing and thumbnails load lazily; a normal, unknown
+ * or junk connection keeps today's behaviour exactly. */
+function mediaFrugalityPlan(saveData, effectiveType) {
+  if (saveData === true ||
+      effectiveType === "slow-2g" ||
+      effectiveType === "2g") {
+    return {preload: "none", lazyImages: true};
+  }
+  return {preload: "metadata", lazyImages: false};
+}
+/* media-frugality:end */
+function devonMediaFrugality(){
+try{var c=(typeof navigator!=="undefined"&&
+navigator.connection)||null;
+return mediaFrugalityPlan(c?c.saveData:undefined,
+c?c.effectiveType:undefined);}
+catch(e){return mediaFrugalityPlan(false,undefined);}}
 var STORAGE_PERSIST_ASKED_KEY=
 "devon.storage.persist.asked.v1";
 var storagePersistBusy=false;
@@ -19435,12 +19461,13 @@ Object.keys(inlinePlayerStash).forEach(function(key){
 stopInlinePlayer(inlinePlayerStash[key]);});
 inlinePlayerStash={};}
 function mediaNode(m,url,entry){var node;
+var frugal=devonMediaFrugality();
 var mediaLabel=mediaNodeLabel(m,entry,presenceSynced);
 if(m.kind==="image"){node=document.createElement("button");
 node.type="button";node.className="mediaopen";
 node.setAttribute("aria-label","View image full screen: "+mediaLabel);
 var thumb=document.createElement("img");
-thumb.alt=mediaLabel;thumb.src=url;
+thumb.alt=mediaLabel;if(frugal.lazyImages)thumb.loading="lazy";thumb.decoding="async";thumb.src=url;
 node.appendChild(thumb);
 (function(btn,mid){btn.onclick=function(){
 openLightbox(mid,btn);};})(node,m.id);}
@@ -19448,7 +19475,7 @@ else if(m.kind==="audio"){var player=document.createElement("audio");
 if(player.setAttribute){player.setAttribute("data-inline-player",
 inlinePlayerKey(String(m.id),m.kind));
 player.setAttribute("aria-label",mediaLabel);}
-player.controls=true;player.preload="metadata";
+player.controls=true;player.preload=frugal.preload;
 var speedBtn=wireAudioPlayer(player);
 node=document.createElement("span");node.className="audiowrap";
 node.appendChild(player);node.appendChild(speedBtn);
@@ -19457,7 +19484,7 @@ else if(m.kind==="video"){var vplayer=document.createElement("video");
 if(vplayer.setAttribute){vplayer.setAttribute("data-inline-player",
 inlinePlayerKey(String(m.id),m.kind));
 vplayer.setAttribute("aria-label",mediaLabel);}
-vplayer.controls=true;vplayer.preload="metadata";
+vplayer.controls=true;vplayer.preload=frugal.preload;
 markInlineVideo(vplayer);
 var pipBtn=makePipButton(vplayer);
 if(pipBtn){node=document.createElement("span");
@@ -19677,6 +19704,7 @@ btn.setAttribute("aria-label","View image full screen: "+
 galleryItemLabel(item));
 var img=document.createElement("img");
 img.alt=item.caption||item.name||"image";
+if(devonMediaFrugality().lazyImages)img.loading="lazy";img.decoding="async";
 img.style.maxWidth="120px";btn.appendChild(img);
 (function(it,b,im){
 b.onclick=function(){openLightbox(it.id,b);};
