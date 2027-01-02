@@ -1872,6 +1872,46 @@ function messageCopyFeedbackText(ok) {
       "and copy it manually";
 }
 /* message-copy:end */
+/* messageshare:start — pure share logic, node-tested by
+ * extraction, identical in both UIs. Sharing carries the
+ * entry's raw words only, exactly what Copy carries (via
+ * copyEntryText in the wiring): never the quote, stamp,
+ * labels, attachment descriptors, a link, or any
+ * credential. No Web Share API means no button, never a
+ * dead one; a cancelled share sheet is silent, a refused
+ * one names Copy as the road that still works. */
+function shareSupported(nav) {
+  return !!(nav && typeof nav.share === "function");
+}
+function shareTextPlan(text, nav) {
+  if (!shareSupported(nav)) return null;
+  var words = typeof text === "string" ? text : "";
+  if (!words.trim()) return null;
+  var plan = { text: words.slice(0, 20000) };
+  if (typeof nav.canShare === "function") {
+    try {
+      if (!nav.canShare(plan)) return null;
+    } catch (e) { return null; }
+  }
+  return plan;
+}
+function shareOutcomeName(err) {
+  return err && err.name === "AbortError"
+    ? "cancelled" : "failed";
+}
+function shareMessageText(nav, text) {
+  var plan = shareTextPlan(text, nav);
+  if (!plan) return Promise.resolve("unavailable");
+  var attempt;
+  try { attempt = nav.share(plan); }
+  catch (e) {
+    return Promise.resolve(shareOutcomeName(e));
+  }
+  return Promise.resolve(attempt).then(
+    function () { return "shared"; },
+    function (err) { return shareOutcomeName(err); });
+}
+/* messageshare:end */
 /* read-aloud:start — pure read-aloud logic, node-tested by
  * extraction, identical in both UIs. Only Devon's own words
  * are spoken: the raw entry text via copyEntryText (never the
@@ -15501,6 +15541,28 @@ setTimeout(function(){b.textContent="Copy";},2500);
 return;}
 copyTextToClipboard(plan.text,b,messageCopyFeedbackText);};
 return b;}
+/* Message share: Share button only where the browser
+ * really has a share sheet; same raw words as Copy.
+ * Cancelled sheet silent; refused share names Copy. */
+function shareButton(e){
+if(!shareSupported(navigator))return null;
+var b=document.createElement("button");b.type="button";
+b.className="copybtn sharebtn";b.textContent="Share";
+if(b.setAttribute)b.setAttribute("aria-label",
+"Share message text");
+b.onclick=function(){
+var plan=copyEntryText(e);
+if(!plan.ok){meta.textContent=plan.note;
+b.textContent="Nothing to share";
+setTimeout(function(){b.textContent="Share";},2500);
+return;}
+shareMessageText(navigator,plan.text).then(
+function(outcome){
+if(outcome!=="failed"&&outcome!=="unavailable")return;
+meta.textContent="Share failed — use Copy instead";
+b.textContent="Share failed";
+setTimeout(function(){b.textContent="Share";},2500);});};
+return b;}
 /* Message deep link: synced entries get a Copy link
  * button carrying origin + pathname + hash only
  * (query dropped, no credential can ride it).
@@ -17827,6 +17889,7 @@ d.appendChild(em);}
 d.appendChild(stampNode(e));
 var rb=replyButton(e);if(rb)d.appendChild(rb);
 d.appendChild(copyButton(e));
+var shareBtn=shareButton(e);if(shareBtn)d.appendChild(shareBtn);
 var linkBtn=copyLinkButton(e);if(linkBtn)d.appendChild(linkBtn);
 var lb=listenButton(e);if(lb)d.appendChild(lb);
 if(e.queued&&e.client_id){var cb=document.createElement(
@@ -18797,6 +18860,8 @@ d.appendChild(stampNode(entry||{ts:ts,
 undelivered:!!undelivered}));
 if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);
 d.appendChild(copyButton(entry));
+var mediaShareBtn=shareButton(entry);
+if(mediaShareBtn)d.appendChild(mediaShareBtn);
 var mediaLinkBtn=copyLinkButton(entry);
 if(mediaLinkBtn)d.appendChild(mediaLinkBtn);
 var lb2=listenButton(entry);if(lb2)d.appendChild(lb2);

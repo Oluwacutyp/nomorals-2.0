@@ -1575,6 +1575,46 @@ function messageCopyFeedbackText(ok) {
       "and copy it manually";
 }
 /* message-copy:end */
+/* messageshare:start — pure share logic, node-tested by
+ * extraction, identical in both UIs. Sharing carries the
+ * entry's raw words only, exactly what Copy carries (via
+ * copyEntryText in the wiring): never the quote, stamp,
+ * labels, attachment descriptors, a link, or any
+ * credential. No Web Share API means no button, never a
+ * dead one; a cancelled share sheet is silent, a refused
+ * one names Copy as the road that still works. */
+function shareSupported(nav) {
+  return !!(nav && typeof nav.share === "function");
+}
+function shareTextPlan(text, nav) {
+  if (!shareSupported(nav)) return null;
+  var words = typeof text === "string" ? text : "";
+  if (!words.trim()) return null;
+  var plan = { text: words.slice(0, 20000) };
+  if (typeof nav.canShare === "function") {
+    try {
+      if (!nav.canShare(plan)) return null;
+    } catch (e) { return null; }
+  }
+  return plan;
+}
+function shareOutcomeName(err) {
+  return err && err.name === "AbortError"
+    ? "cancelled" : "failed";
+}
+function shareMessageText(nav, text) {
+  var plan = shareTextPlan(text, nav);
+  if (!plan) return Promise.resolve("unavailable");
+  var attempt;
+  try { attempt = nav.share(plan); }
+  catch (e) {
+    return Promise.resolve(shareOutcomeName(e));
+  }
+  return Promise.resolve(attempt).then(
+    function () { return "shared"; },
+    function (err) { return shareOutcomeName(err); });
+}
+/* messageshare:end */
 /* read-aloud:start — pure read-aloud logic, node-tested by
  * extraction, identical in both UIs. Only Devon's own words
  * are spoken: the raw entry text via copyEntryText (never the
@@ -15232,6 +15272,39 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     });
     return btn;
   }
+  /* Message share: entries get a Share button only
+   * where the browser really has a share sheet; it
+   * shares the same raw words Copy carries. A cancelled
+   * sheet is silent; a refused share names Copy. */
+  function shareButton(entry) {
+    if (!shareSupported(navigator)) return null;
+    var btn = el("button", "btn btn-ghost chat-share-btn",
+      "Share");
+    btn.type = "button";
+    btn.setAttribute("aria-label", "Share message text");
+    btn.addEventListener("click", function () {
+      var plan = copyEntryText(entry);
+      if (!plan.ok) {
+        toast(plan.note, "err");
+        btn.textContent = "Nothing to share";
+        setTimeout(function () {
+          btn.textContent = "Share";
+        }, 2500);
+        return;
+      }
+      shareMessageText(navigator, plan.text).then(
+        function (outcome) {
+          if (outcome !== "failed" &&
+              outcome !== "unavailable") return;
+          toast("Share failed — use Copy instead", "err");
+          btn.textContent = "Share failed";
+          setTimeout(function () {
+            btn.textContent = "Share";
+          }, 2500);
+        });
+    });
+    return btn;
+  }
   /* Message deep link: synced entries get a Copy
    * link button carrying origin + pathname + hash
    * only (query dropped, so no credential can ride
@@ -18599,6 +18672,8 @@ function modalReturnPlan(hasOpener, focusWhere) {
       { text: text, role: role === "user" ? "you" : "devon",
         deleted: !!(opts && opts.deleted) };
     bubble.appendChild(copyButton(actionEntry));
+    var shareBtn = shareButton(actionEntry);
+    if (shareBtn) bubble.appendChild(shareBtn);
     var linkBtn = copyLinkButton(actionEntry);
     if (linkBtn) bubble.appendChild(linkBtn);
     var listenBtn = listenButton(actionEntry);
@@ -19354,6 +19429,8 @@ function panelCacheLive(id,entries,floor){
     if (rb) bubble.appendChild(rb);
     if (opts && opts.entry) {
       bubble.appendChild(copyButton(opts.entry));
+      var mediaShareBtn = shareButton(opts.entry);
+      if (mediaShareBtn) bubble.appendChild(mediaShareBtn);
       var mediaLinkBtn = copyLinkButton(opts.entry);
       if (mediaLinkBtn) bubble.appendChild(mediaLinkBtn);
       var mediaListen = listenButton(opts.entry);
@@ -19362,6 +19439,8 @@ function panelCacheLive(id,entries,floor){
       var copyOnly = { text: "", attachments: [media],
         role: role === "user" ? "you" : "devon" };
       bubble.appendChild(copyButton(copyOnly));
+      var copyShareBtn = shareButton(copyOnly);
+      if (copyShareBtn) bubble.appendChild(copyShareBtn);
       var copyListen = listenButton(copyOnly);
       if (copyListen) bubble.appendChild(copyListen);
     }
