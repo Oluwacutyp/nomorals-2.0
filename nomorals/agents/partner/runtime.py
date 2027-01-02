@@ -16282,7 +16282,19 @@ class PartnerRuntime(
                 if _async_ack is not None:
                     return _async_ack
 
+        if kind == "jobforge":
+            # JobForge bridge: Devon renders, JobForge owns job logic.
+            from ...social.chat.jobforge_bridge import handle_jobforge
+            return handle_jobforge(command.tail or arg, chat_key=chat_key)
+
         if kind == "jobs":
+            # /jobs <bridge intent> delegates to JobForge; bare/<id>/
+            # cancel/collect stays the background chat-job board.
+            from ...social.chat.jobforge_bridge import (
+                handle_jobforge, is_bridge_intent)
+            if is_bridge_intent(command.tail or arg):
+                return handle_jobforge(command.tail or arg,
+                                       chat_key=chat_key)
             # Background chat jobs (slice 36): status / cancel / collect.
             return self._control_jobs(command.tail or arg, chat_key=chat_key)
 

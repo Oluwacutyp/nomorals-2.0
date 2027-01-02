@@ -2644,7 +2644,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "engage": (0, None),      # /engage [list] | show <n> | reply <n> | ignore <n> | done <n> — replies & comments on his posts, read back and triaged (owner-only)
     "cases": (0, None),       # /cases [list] | <n> | verify <n> | ack <n> — outcome cases for forgotten work, with their evidence trails (owner-only)
     "runs": (0, None),        # /runs [list] | <n> | stop <n> [reason] | coverage — the live-work ticket board: execution tickets (delegations, missions, jobs, browser/media runs) + healing tickets (incidents, cases, antibodies); stops route through the one cancellation facade and mint a receipt (owner-only)
-    "jobs": (0, 2),          # /jobs | <id> | cancel <id> | collect <id> | all — the background chat-job board: long verbs (/tour, /heal, /models install, /dj …) run here behind one ack; status, cancel and result collection per job, owned by the chat that started it (owner-only)
+    "jobs": (0, None),  # arity open: /jobs <bridge intent…> delegates to JobForge (answer <text> is many words); board forms bare/<id>/cancel/collect unchanged          # /jobs | <id> | cancel <id> | collect <id> | all — the background chat-job board: long verbs (/tour, /heal, /models install, /dj …) run here behind one ack; status, cancel and result collection per job, owned by the chat that started it (owner-only)
+    "jobforge": (0, None),  # /jobforge [profile=<label>] search <words> | list | show/save/dismiss/draft <id> | drafts | digest | profile | onboard | answer <text> | skip — JobForge bridge: real job search/ranking/draft queue over POST /bridge, Devon only renders; /jobs <intent> delegates here, bare /jobs stays the background board; honest unavailable when the JobForge host is not running; never submits an application (owner-only)
     "craft": (0, None),       # /craft [board] | coverage | intake <goal> | run <goal> | status <field> — the craft cooperative board: capability levels derived from records at read (never assigned, never a stored token), pack states, open items, absences named in words; intake is a read-only plan preview — the composer's plan + the shipped consequential rule's verdicts in the seam's own words, opening nothing and running nothing; run composes the same plan, creates a real mission, and opens its contracts through the delegation seam onto that mission, which the mission runner then executes; status reads one field's claim: live pack, temporary grant (expiry + benchmark citation), or unmade with the reason (owner-only)
     "webgame": (0, None),    # /webgame [status] | target <handle> | amount <n> | slots <n> | maxslots <n> | cap <n> | start | stop | provision — autonomous web-game farming (Life Sim default): mint accounts through a browser, qualify them, gift the bonus to the target handle; slots have no hard cap, maxslots/cap are ceilings with 0 = unlimited (owner-only; /game stays the social games engine)
     "worldmodel": (0, None),  # /worldmodel [topic] — the world model board: provenance-tagged, versioned facts about codebase, runtime and work state, fed at the plan seam as work settles; stale facts labelled, absent areas never rendered as claims (owner-only)
@@ -7733,6 +7734,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/careers [list] | add <company> | <role> [| <source or link>] | move <app> <stage> [note] | next <app> | <action> [by YYYY-MM-DD | in Nd] | note <app> | <text> | attach <app> <artifact> | remove <app> | stages",
               "example": "/careers add Acme | Senior Developer | linkedin",
               "related": "/goals /artifact"},
+    "jobforge": {"what": "JobForge bridge: real jobs found, ranked and drafted by the JobForge service — Devon only renders its reply. Search every board, top matches, save/dismiss, cover-letter drafts queued for your review (you always apply yourself; nothing is ever submitted for you), daily digest, and resumable onboarding per profile. profile=<label> picks whose ranking/drafts (owner default, partner for hers). /jobs search|list|draft … delegates here too; bare /jobs stays the background chat-job board. When the JobForge host is not running it says so and names the start command — never fake jobs. Owner-only.",
+              "usage": "/jobforge [profile=<label>] search <words> | list | show <id> | save <id> | dismiss <id> | draft <id> | drafts | digest | profile | onboard | answer <text> | skip",
+              "example": "/jobforge search accountant",
+              "related": "/careers /recruit /goals"},
     "recruit": {"what": "recruitment: vacancies Devon recruits for — each vacancy an independent job with its own candidate queue, scraper, stats and CV flow. Candidates are tiered by rules in code (CV, skills overlap, experience, contact, location) with the deciding reasons on every tier; the /recruit status board shows every vacancy with queue depth, tier counts and scrape state, failed scrapes called out with the reason. The recruiter's side — the complement of /careers, which is your own job hunt. A vacancy's source is a URL listing its applicants (JSON feed or applicant page); a scrape that cannot fetch says so, never invents a candidate.",
               "usage": "/recruit [status [<vac>]] | add <title> | <employer> [| <source_url>] [| skills: a, b] [| min: N] [| deadline: YYYY-MM-DD] [| location: X] | list | scrape <vac> | source <vac> | <url> | candidate <vac> | <name> | <email> [| <phone>] [| years: N] [| skills: a, b] [| location: X] [| cv: <text>] | tier <cand> | close|open <vac> | remove <vac>",
               "example": "/recruit add Senior Developer | Acme | skills: python, postgres | min: 3",
@@ -9405,7 +9410,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("memory & thinking", ["remember", "recall", "forget", "memories", "think",
                            "benchmark", "redteam", "review", "representations", "tutor", "learn", "ekiti", "course", "health", "train", "form", "film", "graph", "route", "eta", "congestion", "immune", "impossible", "scene", "board", "photo", "extensions", "wiki", "filmcraft", "effect", "artist", "people", "commitments", "decisions", "iddocs", "focus", "assets", "legacy", "family", "show", "life", "prefs", "profile", "presence", "publicface", "characters"]),
     ("money & spending", ["spend", "budget", "spending", "mandate",
-                          "balances", "fx", "goal", "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert"]),
+                          "balances", "fx", "goal", "goals", "careers", "jobforge", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert"]),
     ("games — 48, DM + group, start them directly",
      ["game", "inventory", "equip", "unequip", "repair", "level",
       "skill", "title", "stats", "daily", "mastery", "gift",
@@ -9694,7 +9699,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "proposals", "approve", "deny", "start", "stop", "quit",
       "mode", "agent", "chatmode", "style", "stylepin", "doctor", "registry", "core", "context", "organs", "museum", "library", "analytics", "airports", "flight", "burn", "share", "arena-research", "profile", "mind",
       "spend", "budget", "spending", "mandate", "balances", "fx", "goal",
-      "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "errors", "diagnose", "tour", "pulse", "motivation", "briefing", "stream", "plain"]),
+      "goals", "careers", "jobforge", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "errors", "diagnose", "tour", "pulse", "motivation", "briefing", "stream", "plain"]),
     ("search & research",
      ["search", "searchdeep", "searchleads", "money", "searchhist", "research",
       "news", "osint", "dns", "scan", "audit", "whois", "ports",
@@ -10606,6 +10611,7 @@ LIST_ONELINERS: dict[str, str] = {
     "artifact": "saved artifacts: list, info, search bodies, send (or convert) one, export bundles",
     "goals": "goal classes board: goals by domain class, measured vs self-reported progress, briefing/review/focus",
     "careers": "career pipeline: applications by stage, next actions with due dates, stale/overdue called out",
+    "jobforge": "JobForge bridge: real job search, ranked matches and draft applications you send yourself — /jobforge search <words>",
     "recruit": "recruitment: per-vacancy jobs with their own queue, scraper, stats and CV flow — tiered candidates on the /recruit status board",
     "ticket": "ticket relay: Discord tickets filed as GitHub issues, both ways — replies here go to the issue, issue comments come back here",
     "triage": "issue triage over tracked GitHub repos — mirror, duplicate groups, type + P0–P4, work rank, decisions you answer",
