@@ -2409,8 +2409,50 @@ function readAloudChunks(text, maxLen) {
     ? Math.floor(maxLen) : 240;
   var clean = String(text || "").replace(/\s+/g, " ").trim();
   if (!clean) return [];
-  var sentences = clean.match(
-    /[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [clean];
+  /* A period between word characters is a
+   * decimal, version or domain (3.50, 1.2.3,
+   * example.com, e.g.), and a period closing
+   * an abbreviation or a single-letter initial
+   * (Dr. Smith, J. R. R. Tolkien) is not a
+   * sentence end either: splitting there made
+   * the voice stop mid-number or mid-name at
+   * a chunk bound and resume with the orphan
+   * half. ! and ? still end sentences, and
+   * closing quotes/brackets ride along. */
+  var sentences = [];
+  var abbrev = /^(dr|mr|mrs|ms|st|vs|etc|approx|fig|no|vol|pp|jr|sr|prof|hon|gov|sen|rep|gen|col|maj|capt|lt|sgt|mt|ft|al|inc|ltd|co|corp|dept|est|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)$/i;
+  var start = 0;
+  for (var si = 0; si < clean.length; si++) {
+    var ch = clean.charAt(si);
+    if (ch !== "." && ch !== "!" && ch !== "?")
+      continue;
+    if (ch === ".") {
+      var prev = si > 0 ? clean.charAt(si - 1) : "";
+      var next = si + 1 < clean.length
+        ? clean.charAt(si + 1) : "";
+      if (/[\p{L}\p{N}]/u.test(prev) &&
+          /[\p{L}\p{N}]/u.test(next))
+        continue;
+      var word = /([\p{L}]+)$/u.exec(
+        clean.slice(start, si));
+      if (word && (abbrev.test(word[1]) ||
+          word[1].length === 1))
+        continue;
+    }
+    var end = si + 1;
+    while (end < clean.length &&
+           ".!?".indexOf(clean.charAt(end)) >= 0)
+      end++;
+    while (end < clean.length &&
+           /["')\]]/.test(clean.charAt(end)))
+      end++;
+    sentences.push(clean.slice(start, end));
+    start = end;
+    si = end - 1;
+  }
+  if (start < clean.length)
+    sentences.push(clean.slice(start));
+  if (!sentences.length) sentences = [clean];
   var chunks = [];
   var cur = "";
   function pushCur() {

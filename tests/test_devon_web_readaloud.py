@@ -51,8 +51,10 @@ class ReadAloudLogicTests(unittest.TestCase):
             "Sentence number %d is here." % i
             for i in range(40))
         script = """
-const blocks = JSON.parse(process.argv[1]);
-const longText = process.argv[2];
+const payload = JSON.parse(require("fs")
+  .readFileSync(0, "utf8"));
+const blocks = payload.blocks;
+const longText = payload.longText;
 const out = blocks.map(function (block) {
   const f = new Function(block +
     ";return {readAloudSpeechText, readAloudChunks," +
@@ -108,7 +110,10 @@ const out = blocks.map(function (block) {
 console.log(JSON.stringify(out));
 """
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(blocks), long_text],
+            ["node", "-e", script],
+            input=json.dumps(
+                {"blocks": blocks,
+                 "longText": long_text}),
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         first, second = json.loads(proc.stdout)
