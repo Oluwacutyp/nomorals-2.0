@@ -15958,6 +15958,76 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
   return null;
 }
 /* entryfocus:end */
+/* deletefocus:start — pure delete focus-return
+ * logic, node-tested by extraction, identical
+ * in both UIs. Deleting your own message disabled
+ * the focused Delete button (dropping focus to the
+ * page body) and the rebuild left a wordless
+ * tombstone, for which entryFocusPlan invents no
+ * focus -- a keyboard user tabbed from the top to
+ * get back, and a failed delete left focus on the
+ * body though the button returned. When Delete
+ * held focus and focus is now on the body, a
+ * deleted entry lands focus on the next surviving
+ * entry's first action (else the previous one's,
+ * else the composer) and a failed delete returns
+ * it to Delete; focus moved during the flight is
+ * never stolen and junk never moves focus. */
+function deleteNeighbourKey(deletedId, entries,
+                            availableKeys) {
+  if (typeof deletedId !== "string" ||
+      !Array.isArray(entries) ||
+      !Array.isArray(availableKeys)) return null;
+  if (!entryFocusKey(deletedId, "delete"))
+    return null;
+  var pos = -1;
+  for (var i = 0; i < entries.length; i++) {
+    if (entries[i] && entries[i].id === deletedId) {
+      pos = i;
+      break;
+    }
+  }
+  if (pos < 0) return null;
+  function firstKey(entry) {
+    if (!entry || entry.deleted ||
+        typeof entry.id !== "string") return null;
+    for (var j = 0; j < availableKeys.length; j++) {
+      var k = availableKeys[j];
+      if (typeof k === "string" &&
+          k.indexOf(entry.id + "|") === 0 &&
+          entryFocusKey(entry.id,
+            k.slice(entry.id.length + 1)) === k)
+        return k;
+    }
+    return null;
+  }
+  for (var n = pos + 1; n < entries.length; n++) {
+    var fwd = firstKey(entries[n]);
+    if (fwd) return fwd;
+  }
+  for (var p = pos - 1; p >= 0; p--) {
+    var back = firstKey(entries[p]);
+    if (back) return back;
+  }
+  return null;
+}
+function deleteFocusPlan(focused, outcome, focusNow,
+                         neighbourKey) {
+  if (focused !== "delete" || focusNow !== "body")
+    return "";
+  if (outcome === "failed") return "delete";
+  if (outcome !== "deleted") return "";
+  if (typeof neighbourKey === "string") {
+    var cut = neighbourKey.indexOf("|");
+    if (cut > 0 &&
+        entryFocusKey(neighbourKey.slice(0, cut),
+          neighbourKey.slice(cut + 1)) ===
+          neighbourKey)
+      return neighbourKey;
+  }
+  return "composer";
+}
+/* deletefocus:end */
 function cleanEntry(r){if(!r||(r.role!=="you"&&r.role!=="devon")||
 typeof r.text!=="string")return null;
 if(r.deleted===true){var t={role:r.role,text:"",deleted:true};
@@ -16273,6 +16343,30 @@ b.onclick=function(){setReply(e);};return b;}
 function applyLocalUpdate(raw){var e=cleanEntry(raw);if(!e||!e.id)return;
 transcript=applyTranscriptUpdate(transcript,e).slice(-100);
 saveTranscript();renderAll();}
+function settleDeleteFocus(entryId,hadFocus,outcome,db){
+var keys=[];
+if(log)Array.prototype.forEach.call(
+log.querySelectorAll("[data-entry-focus]"),
+function(b){keys.push(
+b.getAttribute("data-entry-focus"));});
+var active=document.activeElement;
+var target=deleteFocusPlan(
+hadFocus?"delete":"",outcome,
+(!active||active===document.body)?"body":"elsewhere",
+deleteNeighbourKey(entryId,transcript,keys));
+if(!target)return;
+if(target==="delete"){
+if(db&&db.focus){try{db.focus({preventScroll:true});}
+catch(e){db.focus();}}return;}
+if(target==="composer"){
+var composer=document.getElementById("text");
+if(composer&&composer.focus)composer.focus();return;}
+if(log)Array.prototype.forEach.call(
+log.querySelectorAll("[data-entry-focus]"),
+function(b){
+if(b.getAttribute("data-entry-focus")===target&&b.focus){
+try{b.focus({preventScroll:true});}
+catch(e){b.focus();}}});}
 function editDeleteButtons(e,row){if(!canEditEntry(e))return;
 var eb=document.createElement("button");eb.type="button";
 eb.className="editbtn";eb.textContent="Edit";
@@ -16280,6 +16374,7 @@ eb.onclick=function(){startEdit(e,row);};row.appendChild(eb);
 var db=document.createElement("button");db.type="button";
 db.className="deletebtn";db.textContent="Delete";
 db.onclick=function(){
+var hadFocus=document.activeElement===db;
 function currentEditPlan(){
 var editBox=null;
 Array.prototype.forEach.call(
@@ -16297,11 +16392,14 @@ call("/console/transcript/delete",{method:"POST",
 body:JSON.stringify({id:e.id,
 device:placeDevice()})}).then(function(d){
 var plan=currentEditPlan();
-applyLocalUpdate(d.entry);meta.textContent=
+applyLocalUpdate(d.entry);
+settleDeleteFocus(e.id,hadFocus,"deleted",db);
+meta.textContent=
 "Message deleted everywhere the synced transcript shows."+
 (plan.restore?" Your unsaved edit is back in the "+
 "message box, unsent.":"");
 }).catch(function(err){db.disabled=false;
+settleDeleteFocus(e.id,hadFocus,"failed",db);
 meta.textContent=
 "Could not delete: "+err.message;});};
 row.appendChild(db);}
