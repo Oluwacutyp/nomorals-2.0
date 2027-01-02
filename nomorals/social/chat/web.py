@@ -2003,7 +2003,7 @@ function copyEntryText(entry) {
   }
   var atts = copyAttachments(entry);
   var text = typeof entry.text === "string"
-    ? entry.text.slice(0, 20000) : "";
+    ? entry.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "") : "";
   /* Local media entries may carry a synthetic
    * "caption [kind: name]" label as their text; the label is a
    * descriptor, not words, so strip it and keep the caption. */
@@ -2059,7 +2059,7 @@ function shareTextPlan(text, nav) {
   if (!shareSupported(nav)) return null;
   var words = typeof text === "string" ? text : "";
   if (!words.trim()) return null;
-  var plan = { text: words.slice(0, 20000) };
+  var plan = { text: words.slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "") };
   if (typeof nav.canShare === "function") {
     try {
       if (!nav.canShare(plan)) return null;
@@ -2138,7 +2138,7 @@ function shareInPlan(search) {
     parts.push(part);
   });
   return {
-    text: parts.join(shareInSep()).slice(0, 20000),
+    text: parts.join(shareInSep()).slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, ""),
     clean: kept.length ? "?" + kept.join("&") : ""
   };
 }
@@ -2146,9 +2146,9 @@ function shareInMerge(existing, shared) {
   var have = typeof existing === "string" ? existing : "";
   var add = typeof shared === "string" ? shared : "";
   if (!add) return have;
-  if (!have.trim()) return add.slice(0, 20000);
+  if (!have.trim()) return add.slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "");
   if (have.indexOf(add) >= 0) return have;
-  return (have + shareInSep() + add).slice(0, 20000);
+  return (have + shareInSep() + add).slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "");
 }
 /* sharein:end */
 /* wakelock:start — pure wake-lock logic, node-tested
@@ -2224,7 +2224,7 @@ function installOutcomePlan(outcome) {
  * so one entry speaks as one chain, not one huge utterance
  * browsers truncate. */
 function readAloudSpeechText(raw) {
-  var text = String(raw || "").slice(0, 20000);
+  var text = String(raw || "").slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "");
   text = text.replace(/```[\s\S]*?(```|$)/g,
     " Code block skipped. ");
   text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g,
@@ -2363,7 +2363,7 @@ function dictationLabel(listening, supported) {
 }
 function dictationClean(text) {
   return String(text || "").replace(/\s+/g, " ").trim()
-    .slice(0, 20000);
+    .slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "");
 }
 function dictationResultText(results) {
   var finalText = "", interimText = "";
@@ -11312,7 +11312,7 @@ function cleanOutboxItem(raw) {
       !payload.attachments) return null;
   var item = {
     client_id: raw.client_id,
-    label: String(raw.label || payload.text).slice(0, 20000),
+    label: String(raw.label || payload.text).slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, ""),
     attempts: isFinite(raw.attempts)
       ? Math.max(0, Math.min(1000000000000000,
           Math.floor(raw.attempts) || 0)) : 0,
@@ -15825,7 +15825,7 @@ function galleryItemLabel(item) {
  * entries list nothing. */
 function extractEntryLinks(text) {
   var s = String(text === undefined || text === null ? "" : text)
-    .slice(0, 20000)
+    .slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "")
     .replace(/```[\\s\\S]*?(?:```|$)/g, " ");
   var codeSpans = [];
   s = richMaskCodeSpans(s, codeSpans)
@@ -16343,12 +16343,12 @@ function copyFeedbackText(ok) {
  * list nothing; empty blocks list nothing. */
 function extractEntryCode(text) {
   var s = String(text === undefined || text === null ? "" : text)
-    .slice(0, 20000);
+    .slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "");
   var out = [];
   function collect(text, depth) {
     parseCodeSegments(text).forEach(function (seg) {
       if (seg.type === "code") {
-        var code = String(seg.code || "").slice(0, 20000);
+        var code = String(seg.code || "").slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "");
         if (!code.trim()) return;
         out.push({ lang: codeBlockLabel(seg.lang),
           code: code });
