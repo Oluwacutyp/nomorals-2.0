@@ -672,6 +672,38 @@ body size (14.4px at small). Floor at 16px,
 still growing with large/xlarge; user zoom
 stays enabled. */
 #text,#search,textarea.editbox,input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{font-size:max(16px,calc(16px*var(--text-scale,1)))}
+/* Print: no print rules meant dark-theme
+near-white text on paper-white, collapsed long
+messages cut at 16em behind their fade, and
+composer/search/buttons printing as junk.
+Print black-on-white, every message in full,
+no interactive chrome. Screen untouched. */
+@media print{
+:root{color-scheme:light}
+body{background:#fff;color:#000}
+main{max-width:none;padding:0}
+button,input,select,textarea,audio,#searchbar,
+#replybar,#lightbox,#shortcutsmodal,#tokenbox,
+#breadcrumbs,#recents,#elsewhere,#presence,
+#favourites,#emojibox,[id$="bar"]{display:none!important}
+#log{min-height:0;overflow:visible}
+.row{break-inside:avoid;background:#fff;
+color:#000;border:1px solid #999}
+.quote{background:#fff;color:#000;
+border:1px solid #999}
+.stamp,.datedivider,.editedmark{color:#333;
+background:#fff}
+.longmsg-collapsed{max-height:none;
+overflow:visible;-webkit-mask-image:none;
+mask-image:none}
+mark.searchmark{background:#fff;color:#000;
+outline:1px solid #999}
+a{color:#000}
+a[href^="http"]::after{content:" (" attr(href) ")";
+font-size:.85em;word-break:break-all}
+img,video{max-width:100%}
+@page{margin:15mm}
+}
 </style></head><body><main>
 <h1>Devon</h1>
 <button id="themebtn" type="button" aria-label="Theme: Auto. Activate to change theme">Theme: Auto</button>
