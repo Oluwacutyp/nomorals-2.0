@@ -17279,48 +17279,110 @@ function richHtmlImageToken(attrs) {
  * bracket, hard against a non-space -- raises the
  * depth; any other pipe pair closes one level, so a
  * further pipe hard against the close (a table
- * separator) stands literal after it. Pipes inside a
- * code span or escaped never count. Spaced logical-or,
- * empty and unclosed forms are not spoilers. */
+ * separator) stands literal after it. A pair hard
+ * against a word or colon (||note:||inner|| end||)
+ * may also open a nested spoiler, but only when the
+ * pairs balance to a close and that inner close is
+ * followed by a space or punctuation: the search
+ * backtracks, so word-joined spoilers
+ * (||one||and||two||), adjacent spoilers and a lone
+ * trailing pair keep the close-first parse. Pipes
+ * inside a code span or escaped never count. Spaced
+ * logical-or, empty and unclosed forms are not
+ * spoilers. */
 function richSpoilerAt(s, i) {
   if (s.slice(i, i + 2) !== "||") return null;
   var first = s.charAt(i + 2);
   if (!first || /[\\s|]/.test(first)) return null;
-  var depth = 1, j = i + 2;
-  while (j < s.length && j - i <= 4000) {
-    var ch = s.charAt(j);
-    if (ch === "\\\\" && "|`\\\\".indexOf(
-        s.charAt(j + 1)) !== -1) {
-      j += 2; continue;
+  function pairAt(j) {
+    /* Next pipe pair at or after j, skipping code
+     * spans and escapes; -1 at a blank line or end. */
+    while (j < s.length && j - i <= 4000) {
+      var ch = s.charAt(j);
+      if (ch === "\\\\" && "|`\\\\".indexOf(
+          s.charAt(j + 1)) !== -1) {
+        j += 2; continue;
+      }
+      if (ch === "`") {
+        var span = richCodeSpanAt(s, j);
+        if (span) { j += span.length; continue; }
+        var run = 0;
+        while (s.charAt(j + run) === "`") run++;
+        j += run; continue;
+      }
+      if (ch === "\\n" && s.charAt(j + 1) === "\\n") {
+        return -1;
+      }
+      if (ch === "|" && s.charAt(j + 1) === "|") {
+        return j;
+      }
+      j++;
     }
-    if (ch === "`") {
-      var span = richCodeSpanAt(s, j);
-      if (span) { j += span.length; continue; }
-      var run = 0;
-      while (s.charAt(j + run) === "`") run++;
-      j += run; continue;
+    return -1;
+  }
+  function closeAt(j, stack) {
+    /* Close one level at pair j; returns the end
+     * index for the outer close, the popped stack
+     * for an inner close, or null when this pair
+     * cannot close the level it would end. */
+    var next = s.charAt(j + 2);
+    if (!stack.length) {
+      var inner = s.slice(i + 2, j);
+      if (!inner || /[\\s|]$/.test(inner)) return null;
+      return j + 2;
     }
-    if (ch === "\\n" && s.charAt(j + 1) === "\\n") {
+    if (stack[stack.length - 1] && next &&
+        !/[\\s|.,;:!?)\\]}"']/.test(next)) {
       return null;
     }
-    if (ch === "|" && s.charAt(j + 1) === "|") {
+    return stack.slice(0, -1);
+  }
+  var steps = 0, failed = {};
+  function search(j, stack) {
+    while (true) {
+      if (++steps > 5000) return null;
+      j = pairAt(j);
+      if (j < 0) return null;
+      var key = j + "|" + stack.map(function (h) {
+        return h ? "1" : "0";
+      }).join("");
+      if (failed[key]) return null;
       var prev = s.charAt(j - 1);
       var next = s.charAt(j + 2);
-      if (next && !/[\\s|]/.test(next) &&
-          /[\\s([{>"']/.test(prev)) {
-        depth++; j += 2; continue;
+      var hard = next && !/[\\s|]/.test(next) &&
+        prev && !/[\\s|]/.test(prev) &&
+        !/[\\s([{>"']/.test(prev);
+      var opener = next && !/[\\s|]/.test(next) &&
+        /[\\s([{>"']/.test(prev);
+      if (opener) {
+        stack = stack.concat([false]);
+        j += 2; continue;
       }
-      depth--;
-      if (!depth) {
-        var inner = s.slice(i + 2, j);
-        if (!inner || /[\\s|]$/.test(inner)) return null;
-        return { inner: inner, length: j + 2 - i };
+      if (hard) {
+        var hardCount = stack.filter(function (h) {
+          return h;
+        }).length;
+        if (hardCount < 8) {
+          var opened = search(
+            j + 2, stack.concat([true]));
+          if (opened) return opened;
+          if (steps > 5000) return null;
+        }
       }
-      j += 2; continue;
+      var closed = closeAt(j, stack);
+      if (closed === null) {
+        failed[key] = true;
+        return null;
+      }
+      if (typeof closed === "number") return closed;
+      stack = closed;
+      j += 2;
     }
-    j++;
   }
-  return null;
+  var end = search(i + 2, []);
+  if (!end) return null;
+  return { inner: s.slice(i + 2, end - 2),
+    length: end - i };
 }
 function richMaskSpoilers(s, replacement) {
   var out = "", i = 0;
