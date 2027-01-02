@@ -2253,7 +2253,7 @@ function readAloudSpeechText(raw) {
   /* A spoiler is never spoken: say one is hidden
    * and leave the words for the reader to reveal. */
   text = text.replace(
-    /\\|\\|(?=[^\\s|])((?:(?!\\|\\|)[\\s\\S]){1,1000}?)\\|\\|(?!\\|)/g,
+    /\\|\\|(?=[^\\s|])((?:(?!\\|\\|)[\\s\\S]){1,1000}?)\\|\\|/g,
     function (whole, inner) {
       return inner.indexOf("\\n\\n") === -1 &&
         !/[\\s|]$/.test(inner)
@@ -15957,7 +15957,7 @@ function extractEntryLinks(text) {
    * not reveal a destination or label the reader
    * has not chosen to uncover. */
   s = s.replace(
-    /\\|\\|(?=[^\\s|])((?:(?!\\|\\|)[\\s\\S]){1,1000}?)\\|\\|(?!\\|)/g,
+    /\\|\\|(?=[^\\s|])((?:(?!\\|\\|)[\\s\\S]){1,1000}?)\\|\\|/g,
     function (whole, inner) {
       return inner.indexOf("\\n\\n") === -1 &&
         !/[\\s|]$/.test(inner) ? " " : whole;
@@ -17222,14 +17222,18 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if ((m = rest.match(
-          /^\\|\\|(?=[^\\s|])((?:(?!\\|\\|)[\\s\\S]){1,1000}?)\\|\\|(?!\\|)/)) &&
+          /^\\|\\|(?=[^\\s|])((?:(?!\\|\\|)[\\s\\S]){1,1000}?)\\|\\|/)) &&
         m[1].indexOf("\\n\\n") === -1 &&
         !/[\\s|]$/.test(m[1])) {
       /* Spoiler: the words stay hidden until the
        * reader taps to reveal. Spaced logical-or
        * (a || b) and empty/unclosed forms stay
-       * literal. Inside a link label there is no
-       * button to nest, so the words stand plain. */
+       * literal. A further pipe hard against the
+       * closing pipes (a table separator with no
+       * space) stands literal after the spoiler,
+       * never unhides it. Inside a link label
+       * there is no button to nest, so the words
+       * stand plain. */
       flush();
       if (allowLinks) {
         out.push({ type: "spoiler",
@@ -17591,7 +17595,7 @@ function splitTableRow(line) {
        * spaced logical-or, empty and unclosed forms
        * still split as plain pipes below. */
       var sm = s.slice(i).match(
-        /^\\|\\|(?=[^\\s|])((?:(?!\\|\\|)[^\\n]){1,1000}?)\\|\\|(?!\\|)/);
+        /^\\|\\|(?=[^\\s|])((?:(?!\\|\\|)[^\\n]){1,1000}?)\\|\\|/);
       if (sm && !/[\\s|]$/.test(sm[1])) {
         cur += sm[0]; i += sm[0].length - 1; continue;
       }
