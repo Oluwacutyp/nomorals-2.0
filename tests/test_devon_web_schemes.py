@@ -13,7 +13,7 @@ After: tel/sms numbers and ftp destinations link,
 list and speak in both UIs like mailto and http;
 a credentialed ftp destination stands literal,
 mints no email tail, and its password never lists
-or speaks; javascript/data/file/vbscript/geo and
+or speaks; javascript/data/file/vbscript and
 invalid numbers still refuse; code, spoiler-hidden
 and escaped forms stay literal or hidden.
 """
@@ -213,7 +213,7 @@ console.log(JSON.stringify(out));
                              o[key]["speech"], key)
             self.assertNotIn("pw@example",
                              o[key]["speech"], key)
-        for key in ("jsMd", "dataMd", "fileMd", "geoMd",
+        for key in ("jsMd", "dataMd", "fileMd",
                     "telInvalid", "telShort",
                     "code", "escaped"):
             self.assertEqual(o[key]["links"], [], key)
