@@ -37,7 +37,8 @@ class ImportPreviewLogicTests(unittest.TestCase):
 
     def test_pure_logic_both_uis(self):
         script = r"""
-const blocks = JSON.parse(process.argv[1]);
+const blocks = JSON.parse(require("fs")
+  .readFileSync(0, "utf8"));
 const v2 = JSON.stringify({
   kind: "devon-transcript-export", version: 2,
   exported_at: "2027-01-01T15:00:00.000Z",
@@ -113,8 +114,11 @@ console.log(JSON.stringify(out));
             self._extract(JS, "import-preview"),
             self._extract(web_mod._CONSOLE_PAGE,
                           "import-preview"))
+        # Blocks ride stdin: as an argv string
+        # they crossed the single-argument limit.
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(blocks)],
+            ["node", "-e", script],
+            input=json.dumps(blocks),
             capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         results = json.loads(proc.stdout)

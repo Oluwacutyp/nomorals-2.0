@@ -9032,6 +9032,19 @@ function cleanPins(raw) {
     seen[pin.id] = out.length;
     out.push(pin);
   });
+  /* Oldest pinned first, like the server
+   * load, before the cap: a shuffled sync or
+   * import payload must never evict the
+   * oldest honest pin behind newer rows.
+   * Equal or missing pinned_ts keeps input
+   * order. */
+  out = out.map(function (item, idx) {
+    return {item: item, idx: idx};
+  }).sort(function (a, b) {
+    return ((a.item.pinned_ts || 0) -
+        (b.item.pinned_ts || 0)) ||
+      (a.idx - b.idx);
+  }).map(function (row) { return row.item; });
   return out.slice(0, 20);
 }
 function pinLabel(pin, presenceRaw) {
