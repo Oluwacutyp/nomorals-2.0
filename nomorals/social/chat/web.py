@@ -1257,6 +1257,17 @@ function draftConflictNote(deviceName) {
     "typing to make yours the synced " +
     "draft.";
 }
+function draftOpTerminalRefusal(status, code) {
+  /* A draft quote naming a message that does
+   * not exist yet or a pending send is
+   * terminally refused: the flush drops the
+   * op (the words stay in this composer)
+   * instead of retrying it forever and
+   * naming Devon unreachable. Transient
+   * failures keep the op. */
+  return status === 400 &&
+    code === "invalid_draft";
+}
 /* draftsync:end */
 /* timestamps:start — pure timestamp logic, node-tested by
  * extraction. Every entry shows the time it was recorded;
@@ -4331,6 +4342,28 @@ function readSeedPlan(synced, legacy) {
   var local = cleanReadSeq(legacy) || 0;
   return local > base ? [{read_seq: local}] : [];
 }
+function readOpTerminalRefusal(status, code) {
+  /* A read seq past the latest synced
+   * message is terminally refused: the
+   * flush drops the op instead of letting
+   * it merge every honest advance under a
+   * future seq that never syncs. Transient
+   * failures keep the op. */
+  return status === 400 &&
+    code === "invalid_read_seq";
+}
+function readSeqLegacyHeal(held, synced) {
+  /* After that refusal the legacy read keys
+   * may hold the refused future seq (apply
+   * raised them): heal a held value past
+   * the synced seq back to it, so unread
+   * is not cleared forever. Anything at or
+   * behind the synced seq stands. */
+  var clean = cleanReadSeq(held);
+  if (clean === null) return null;
+  var base = cleanReadSeq(synced) || 0;
+  return clean > base ? base : null;
+}
 /* readsync:end */
 /* theme:start — pure theme logic, node-tested by extraction,
  * identical in both UIs. The choice is auto/light/dark; auto
@@ -6053,6 +6086,16 @@ function searchVisibilityNoteText() {
     "words never sync or store. Copy search " +
     "link shares it only when you choose.";
 }
+function placeOpTerminalRefusal(status, code) {
+  /* A current-place hash naming a message
+   * that does not exist yet or a pending
+   * send is terminally refused: the flush
+   * drops the op (the place stays this
+   * tab's) instead of retrying it forever.
+   * Transient failures keep the op. */
+  return status === 400 &&
+    code === "invalid_current_place";
+}
 /* placevisibility:end */
 /* presence:start — pure multi-device
  * presence logic, node-tested by extraction,
@@ -7292,10 +7335,26 @@ function placeFlush() {
       syncSnapBump("place");
     }
     placeSyncError = "";
-  }).catch(function () {
-    placeSyncError = "Current place not " +
-      "synced yet — kept in this browser " +
-      "until Devon is reachable.";
+  }).catch(function (err) {
+    var code = err && err.data && err.data.code;
+    if (err && placeOpTerminalRefusal(
+        err.status, code)) {
+      var kept = favouritesRead(PLACE_OP_KEY, null);
+      if (kept && kept.hash === op.hash &&
+          kept.device === op.device) {
+        try {
+          localStorage.removeItem(PLACE_OP_KEY);
+        } catch (e) { /* op already refused */ }
+      }
+      placeSyncError = err.message ||
+        "That place names a message Devon " +
+        "does not have yet — it stays in " +
+        "this tab only.";
+    } else {
+      placeSyncError = "Current place not " +
+        "synced yet — kept in this browser " +
+        "until Devon is reachable.";
+    }
   }).then(function () {
     placeFlushing = false;
     placeRender();
@@ -8291,7 +8350,7 @@ function readSeqCurrent() {
   }
   return seq;
 }
-function readSeqApply() {
+function readSeqApply(heal) {
   var seq = readSeqCurrent();
   if (seq > 0) {
     /* Keep both legacy keys at least this
@@ -8313,7 +8372,7 @@ function readSeqApply() {
       });
   }
   readSeqAppliers.forEach(function (fn) {
-    fn(seq);
+    fn(seq, heal);
   });
   return seq;
 }
@@ -8346,6 +8405,7 @@ function readSeqFlush() {
   var op = ops[0];
   readSeqFlushing = true;
   var ok = false;
+  var heal = false;
   readSeqPost(op).then(function (d) {
     ok = true;
     favouritesWrite(READ_SEQ_OPS_KEY,
@@ -8356,14 +8416,42 @@ function readSeqFlush() {
         READ_SEQ_KEY, readSeqBase);
     }
     readSeqSyncError = "";
-  }).catch(function () {
-    readSeqSyncError = "Read state not " +
-      "synced yet — kept in this browser " +
-      "until Devon is reachable.";
+  }).catch(function (err) {
+    var code = err && err.data && err.data.code;
+    if (err && readOpTerminalRefusal(
+        err.status, code)) {
+      favouritesWrite(READ_SEQ_OPS_KEY,
+        readOpsAfterFlush(readSeqOps(), op));
+      ["devon.web.chat.readseq",
+       "devon.console.chat.readseq"]
+        .forEach(function (key) {
+          try {
+            var held = parseInt(
+              localStorage.getItem(key) || "0",
+              10) || 0;
+            var healed = readSeqLegacyHeal(
+              held, readSeqBase);
+            if (healed !== null)
+              localStorage.setItem(
+                key, String(healed));
+          } catch (e) { /* heal next flush */ }
+        });
+      readSeqSyncError = err.message ||
+        "That read state names a message " +
+        "Devon does not have yet — it was " +
+        "dropped, and unread heals back to " +
+        "the synced read.";
+      heal = true;
+      ok = true;
+    } else {
+      readSeqSyncError = "Read state not " +
+        "synced yet — kept in this browser " +
+        "until Devon is reachable.";
+    }
   }).then(function () {
     readSeqFlushing = false;
     syncSnapBump("read");
-    readSeqApply();
+    readSeqApply(heal);
     if (ok) readSeqFlush();
   });
 }
@@ -8587,6 +8675,29 @@ function draftSyncFlush() {
       draftSyncError = "";
       draftSyncApplySynced(
         prevBase, synced);
+      return;
+    }
+    var code = err && err.data && err.data.code;
+    if (err && draftOpTerminalRefusal(
+        err.status, code)) {
+      /* The quote names a message Devon does
+       * not have yet or a pending send: drop
+       * the op, keep the words in this
+       * composer, and name it. Typing further
+       * records a fresh op. */
+      favouritesWrite(DRAFT_SYNC_OPS_KEY,
+        draftOpsAfterFlush(
+          draftSyncOps(), op,
+          draftSyncBase
+            ? draftSyncBase.rev : 0));
+      draftSyncError = err.message ||
+        "That draft quotes a message Devon " +
+        "does not have yet — the words stay " +
+        "in this browser only.";
+      draftSyncAppliers.forEach(function (fn) {
+        fn("error", null);
+      });
+      ok = true;
       return;
     }
     draftSyncError = "Draft not synced " +
@@ -18314,8 +18425,8 @@ ev.data.type==="devon-notification-open"){
 window.focus();jumpToNew();}});}
 notifyWantAppliers.push(function(want){
 unreadNotifyOn=want;syncNotifyToggle();});
-readSeqAppliers.push(function(seq){
-if(seq>unreadReadSeq){unreadReadSeq=seq;
+readSeqAppliers.push(function(seq,heal){
+if(seq>unreadReadSeq||heal){unreadReadSeq=seq;
 saveUnreadRead();}
 refreshUnread(false);});
 var box=document.getElementById("notify");
