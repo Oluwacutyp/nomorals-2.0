@@ -2318,8 +2318,16 @@ function readAloudSpeechText(raw) {
       if (s.indexOf("|") >= 0 &&
           /^\|?[\s:|-]+$/.test(s) &&
           s.indexOf("-") >= 0) return "";
+      s = s.replace(/^(\s{0,3}>\s?)+/, "");
+      var alert = s.match(
+        /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(.*)$/i);
+      if (alert) {
+        var title = alert[1].charAt(0).toUpperCase() +
+          alert[1].slice(1).toLowerCase();
+        return alert[2].trim()
+          ? title + ". " + alert[2].trim() : title;
+      }
       s = s.replace(/^#{1,6}\s+/, "");
-      s = s.replace(/^>\s?/, "");
       s = s.replace(/^[-*+]\s+\[[ xX]\]\s+/, "");
       s = s.replace(/^[-*+]\s+/, "");
       s = s.replace(/^\d+[.)]\s+/, "");
@@ -16413,13 +16421,32 @@ function maskCodeFences(text, replacement) {
   var lines = String(
     text === undefined || text === null ? "" : text)
     .split("\n"), out = [], open = null;
+  /* A fence inside a blockquote/alert is still code:
+   * strip the quote markers to spot its open/close,
+   * and only a close at the same quote depth ends
+   * it, so a quoted marker inside top-level code
+   * never closes that code early. */
+  function dequote(line, max) {
+    var depth = 0, s = line;
+    while (depth < max) {
+      var q = s.match(/^\s{0,3}>\s?/);
+      if (!q) break;
+      s = s.slice(q[0].length);
+      depth++;
+    }
+    return { depth: depth, text: s };
+  }
   lines.forEach(function (line) {
     if (open) {
-      if (fenceMarkerClose(line, open)) open = null;
+      var c = dequote(line, open.depth || 0);
+      if (c.depth === (open.depth || 0) &&
+          fenceMarkerClose(c.text, open)) open = null;
       return;
     }
-    var m = fenceMarkerOpen(line);
+    var d = dequote(line, 8);
+    var m = fenceMarkerOpen(d.text);
     if (m) {
+      m.depth = d.depth;
       open = m;
       out.push(replacement);
       return;
@@ -16580,6 +16607,10 @@ function extractEntryCode(text) {
     ? richPreBlocks(s) : s;
   var out = [];
   function collect(text, depth) {
+    if (depth > 0 &&
+        typeof richPreBlocks === "function") {
+      text = richPreBlocks(text);
+    }
     parseCodeSegments(text).forEach(function (seg) {
       if (seg.type === "code") {
         var code = String(seg.code || "").slice(0, 20000).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
@@ -16589,27 +16620,45 @@ function extractEntryCode(text) {
         return;
       }
       if (depth >= 4 ||
-          !/<details\b/i.test(seg.text || "")) return;
-      /* Folded code stayed in the text segment with
-       * its section. Drop close tags outside fences
-       * and look again: the section reads unclosed on
-       * the second pass, so its fence splits out and
-       * the panel still lists the snippet. Code lines
-       * themselves are never touched. */
-      var kept = [], inFence = null;
+          (!/<details\b/i.test(seg.text || "") &&
+           !/^\s{0,3}>/m.test(seg.text || ""))) return;
+      /* Folded or quoted code stayed in the text
+       * segment with its container. Drop details
+       * close tags and one quote level outside
+       * fences and look again: the container reads
+       * unclosed on the second pass, so its fence
+       * splits out and the panel still lists the
+       * snippet. Code lines keep everything except
+       * the container's own quote markers. */
+      var kept = [], inFence = null, fenceDepth = 0;
+      function stripQuote(line, max) {
+        var depth = 0, s = line;
+        while (depth < max) {
+          var q = s.match(/^\s{0,3}>\s?/);
+          if (!q) break;
+          s = s.slice(q[0].length);
+          depth++;
+        }
+        return { depth: depth, text: s };
+      }
       String(seg.text || "").split("\n")
         .forEach(function (line) {
           if (inFence) {
-            kept.push(line);
+            var inner = stripQuote(line, fenceDepth);
+            kept.push(inner.text);
             if (typeof fenceMarkerClose === "function" &&
-                fenceMarkerClose(line, inFence)) {
+                inner.depth === fenceDepth &&
+                fenceMarkerClose(inner.text, inFence)) {
               inFence = null;
             }
             return;
           }
-          kept.push(line.replace(/<\/details\s*>/gi, ""));
+          var bare = stripQuote(
+            line.replace(/<\/details\s*>/gi, ""), 1);
+          kept.push(bare.text);
           if (typeof fenceMarkerOpen === "function") {
-            inFence = fenceMarkerOpen(line);
+            inFence = fenceMarkerOpen(bare.text);
+            fenceDepth = bare.depth;
           }
         });
       collect(kept.join("\n"), depth + 1);
