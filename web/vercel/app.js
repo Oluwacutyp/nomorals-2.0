@@ -275,7 +275,8 @@
     if (mediaWorkerReady) return mediaWorkerReady;
     mediaWorkerReady = navigator.serviceWorker
       .register("/media-sw.js", { scope: "/" })
-      .then(function () {
+      .then(function (reg) {
+        appUpdateRegistration = reg;
         postMediaToken();
         if (navigator.serviceWorker.controller) return true;
         return new Promise(function (resolve) {
@@ -374,6 +375,85 @@ function offlineBannerPlan(online, queued) {
     return plan;
   }
   window.addEventListener("offline", refreshOfflineBanner);
+/* app-update:start — pure update-awareness logic,
+ * node-tested by extraction, identical in both UIs. A tab
+ * or installed app left open never learned a new Devon had
+ * shipped: nothing re-checked for a service-worker update
+ * and the only controllerchange listener re-posted the
+ * media token, so the page in memory stayed stale until a
+ * manual reload nobody had a reason to do. Only a takeover
+ * of a page that already had a controller is an update;
+ * first install and junk never show the banner. */
+function appUpdatePlan(hadController, updateReady, dismissed) {
+  if (hadController !== true || updateReady !== true ||
+      dismissed === true) {
+    return {show: false, text: ""};
+  }
+  return {show: true, text: "A new version of Devon is " +
+    "ready. Reload to update - your draft and queued " +
+    "messages stay saved."};
+}
+/* app-update:end */
+  var appUpdateHadController = !!(
+    typeof navigator !== "undefined" &&
+    "serviceWorker" in navigator &&
+    navigator.serviceWorker.controller);
+  var appUpdateReady = false;
+  var appUpdateDismissed = false;
+  var appUpdateRegistration = null;
+  function refreshAppUpdateBanner() {
+    var plan = appUpdatePlan(appUpdateHadController,
+      appUpdateReady, appUpdateDismissed);
+    var bar = $("app-update-banner");
+    if (bar) {
+      bar.hidden = !plan.show;
+      var label = $("app-update-text");
+      if (label) label.textContent = plan.text;
+    }
+    return plan;
+  }
+  function checkForAppUpdate() {
+    if (appUpdateRegistration &&
+        appUpdateRegistration.update) {
+      appUpdateRegistration.update().catch(function () {});
+    }
+  }
+  if (typeof navigator !== "undefined" &&
+      "serviceWorker" in navigator &&
+      navigator.serviceWorker.addEventListener) {
+    navigator.serviceWorker.addEventListener(
+      "controllerchange", function () {
+        if (appUpdateHadController) {
+          appUpdateReady = true;
+          refreshAppUpdateBanner();
+        }
+      });
+  }
+  if (typeof document !== "undefined" &&
+      document.addEventListener) {
+    document.addEventListener("visibilitychange",
+      function () {
+        if (!document.hidden) checkForAppUpdate();
+      });
+  }
+  if (typeof setInterval === "function") {
+    setInterval(checkForAppUpdate, 3600000);
+  }
+  (function wireAppUpdateBanner() {
+    var reload = $("app-update-reload");
+    if (reload && reload.addEventListener) {
+      reload.addEventListener("click", function () {
+        window.location.reload();
+      });
+    }
+    var dismiss = $("app-update-dismiss");
+    if (dismiss && dismiss.addEventListener) {
+      dismiss.addEventListener("click", function () {
+        appUpdateDismissed = true;
+        refreshAppUpdateBanner();
+      });
+    }
+  })();
 
   function testConnection(showToast) {
     if (settings.mode === "direct" && !settings.apiBase) {

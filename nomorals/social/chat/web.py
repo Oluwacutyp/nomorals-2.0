@@ -781,6 +781,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="remindchooser" hidden role="group" aria-label="Remind me about this message"><span id="remindchooserlabel"></span><button id="remind1h" type="button">In 1 hour</button><button id="remindtomorrow" type="button">Tomorrow 9am</button><label>Custom <input id="remindcustom" type="datetime-local" aria-label="Custom reminder time"></label><button id="remindcustomset" type="button">Set reminder</button><button id="remindchoosercancel" type="button">Cancel</button></div>
 <div id="threadbar" hidden aria-label="Reply thread"></div>
 <div id="offlinebanner" role="alert" hidden></div>
+<div id="appupdatebanner" role="alert" hidden><span id="appupdatetext"></span> <button id="appupdatereload" type="button">Reload</button> <button id="appupdatedismiss" type="button">Later</button></div>
 <div id="log" aria-live="polite"></div>
 <button id="jumpnew" type="button" hidden>New messages</button>
 <div id="meta" role="status"></div>
@@ -18752,6 +18753,66 @@ var bar=document.getElementById("offlinebanner");
 if(bar){bar.hidden=!plan.show;bar.textContent=plan.text;}
 return plan;}
 window.addEventListener("offline",refreshOfflineBanner);
+/* app-update:start — pure update-awareness logic,
+ * node-tested by extraction, identical in both UIs. A tab
+ * or installed app left open never learned a new Devon had
+ * shipped: nothing re-checked for a service-worker update
+ * and the only controllerchange listener re-posted the
+ * media token, so the page in memory stayed stale until a
+ * manual reload nobody had a reason to do. Only a takeover
+ * of a page that already had a controller is an update;
+ * first install and junk never show the banner. */
+function appUpdatePlan(hadController, updateReady, dismissed) {
+  if (hadController !== true || updateReady !== true ||
+      dismissed === true) {
+    return {show: false, text: ""};
+  }
+  return {show: true, text: "A new version of Devon is " +
+    "ready. Reload to update - your draft and queued " +
+    "messages stay saved."};
+}
+/* app-update:end */
+var appUpdateHadController=!!(
+typeof navigator!=="undefined"&&
+"serviceWorker" in navigator&&
+navigator.serviceWorker.controller);
+var appUpdateReady=false;
+var appUpdateDismissed=false;
+var appUpdateRegistration=null;
+function refreshAppUpdateBanner(){
+var plan=appUpdatePlan(appUpdateHadController,
+appUpdateReady,appUpdateDismissed);
+var bar=document.getElementById("appupdatebanner");
+if(bar){bar.hidden=!plan.show;
+var label=document.getElementById("appupdatetext");
+if(label)label.textContent=plan.text;}
+return plan;}
+function checkForAppUpdate(){
+if(appUpdateRegistration&&appUpdateRegistration.update){
+appUpdateRegistration.update().catch(function(){});}}
+if(typeof navigator!=="undefined"&&
+"serviceWorker" in navigator&&
+navigator.serviceWorker.addEventListener){
+navigator.serviceWorker.addEventListener(
+"controllerchange",function(){
+if(appUpdateHadController){appUpdateReady=true;
+refreshAppUpdateBanner();}});}
+if(typeof document!=="undefined"&&document.addEventListener){
+document.addEventListener("visibilitychange",function(){
+if(!document.hidden)checkForAppUpdate();});}
+if(typeof setInterval==="function"){
+setInterval(checkForAppUpdate,3600000);}
+(function wireAppUpdateBanner(){
+var reload=document.getElementById("appupdatereload");
+if(reload&&reload.addEventListener){
+reload.addEventListener("click",function(){
+window.location.reload();});}
+var dismiss=document.getElementById("appupdatedismiss");
+if(dismiss&&dismiss.addEventListener){
+dismiss.addEventListener("click",function(){
+appUpdateDismissed=true;
+refreshAppUpdateBanner();});}
+})();
 window.addEventListener("online",function(){
 refreshOfflineBanner();
 scheduleOutbox(0);});
@@ -18775,6 +18836,7 @@ if(!("serviceWorker" in navigator)){mediaWorkerReady=Promise.resolve(false);
 return mediaWorkerReady;}
 mediaWorkerReady=navigator.serviceWorker.register(
 "/console/media-sw.js",{scope:"/"}).then(function(reg){
+appUpdateRegistration=reg;
 postMediaToken();
 if(navigator.serviceWorker.controller)return true;
 return new Promise(function(resolve){
