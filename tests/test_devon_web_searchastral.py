@@ -146,8 +146,10 @@ console.log(JSON.stringify(out));
                     '.replace(/[\\uD800-\\uDBFF'
                     '\\u200D]+$/, "")'
                     '.replace(/(^|[^\\uDDE6-\\uDDFF])'
+                    '((?:\\uD83C[\\uDDE6-\\uDDFF]'
+                    '\\uD83C[\\uDDE6-\\uDDFF])*)'
                     '\\uD83C[\\uDDE6-\\uDDFF]$/'
-                    ', "$1");'),
+                    ', "$1$2");'),
                 8)
 
 
