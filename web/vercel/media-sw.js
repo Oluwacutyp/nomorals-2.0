@@ -95,6 +95,38 @@ self.addEventListener("activate", function (event) {
     Promise.all([self.clients.claim(), pruneShellCaches()]));
 });
 
+/* Unread notification click (audit124): the notification
+ * is shown through this registration because the
+ * constructor is illegal on phones. Focus an existing
+ * Devon window and tell it to jump to the new messages;
+ * open the carried bare path only when none exists. */
+self.addEventListener("notificationclick", function (event) {
+  event.notification.close();
+  var data = event.notification.data || {};
+  var path = (typeof data.path === "string" &&
+      data.path.charAt(0) === "/" &&
+      data.path.charAt(1) !== "/" &&
+      data.path.indexOf("?") === -1)
+    ? data.path : SHELL_HOME;
+  event.waitUntil(
+    clients.matchAll({type: "window",
+        includeUncontrolled: true})
+      .then(function (list) {
+        for (var i = 0; i < list.length; i++) {
+          var client = list[i];
+          if (client.url &&
+              client.url.indexOf(
+                self.location.origin) === 0 &&
+              "focus" in client) {
+            client.postMessage(
+              {type: "devon-notification-open"});
+            return client.focus();
+          }
+        }
+        return clients.openWindow(path);
+      }));
+});
+
 self.addEventListener("message", function (event) {
   var data = event.data || {};
   if (data.type === "devon-media-token") {

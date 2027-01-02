@@ -15414,6 +15414,34 @@ function unreadNotifyStatus(enabled, supported, permission) {
   return "Off — turn on to be notified while this tab is hidden.";
 }
 /* unread-awareness:end */
+/* notify-delivery:start — pure notification-delivery logic,
+ * node-tested by extraction, identical in both UIs. The
+ * constructor door is illegal on Android Chrome and in an
+ * installed iOS web app, so the service-worker registration
+ * is the first door wherever it exists and the constructor
+ * only a fallback. Only strict true readings count; junk
+ * capability readings deliver nothing. The open path the
+ * notification carries is a bare path plus hash, never a
+ * query, so no token or search words ride it. */
+function notifyDeliveryPlan(worker, ctor) {
+  if (worker === true)
+    return {via: "worker", fallback: ctor === true};
+  if (ctor === true)
+    return {via: "constructor", fallback: false};
+  return {via: "none", fallback: false};
+}
+function notifyOpenPath(raw) {
+  if (typeof raw !== "string" || !raw ||
+      raw.length > 200) return "";
+  if (raw.charAt(0) !== "/" ||
+      raw.charAt(1) === "/") return "";
+  for (var i = 0; i < raw.length; i++) {
+    var c = raw.charCodeAt(i);
+    if (c <= 32 || c === 92 || c === 63) return "";
+  }
+  return raw;
+}
+/* notify-delivery:end */
 /* scroll-anchor:start — pure reading-position logic,
  * node-tested by extraction, identical in both UIs. While
  * the reader is away from the bottom, the topmost visible
@@ -16410,18 +16438,50 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     var perm = supported ? Notification.permission : "unsupported";
     if (unreadNotifyDecision(unreadNotifyOn, supported, perm,
         document.hidden, count) !== "show") return;
-    try {
-      var n = new Notification("Devon", {
-        body: count === 1 ? "1 new message"
-          : count + " new messages",
-        tag: "devon-unread",
+    /* Worker first: new Notification throws on Android
+     * Chrome and in an installed iOS web app, which used
+     * to swallow the notification whole on the very
+     * phones it was enabled on. The constructor stays
+     * only as the no-worker fallback. Body is count-only;
+     * the open path is a bare path plus hash. */
+    var opts = {
+      body: count === 1 ? "1 new message"
+        : count + " new messages",
+      tag: "devon-unread",
+      renotify: true,
+      icon: "/icon-192.png",
+      data: {path: notifyOpenPath("/#/chat") || "/"},
+    };
+    function viaConstructor() {
+      try {
+        var n = new Notification("Devon", opts);
+        n.onclick = function () {
+          window.focus();
+          jumpToNew();
+          n.close();
+        };
+      } catch (e) { /* badge/title still carry it */ }
+    }
+    var plan = notifyDeliveryPlan(
+      "serviceWorker" in navigator &&
+        typeof navigator.serviceWorker
+          .getRegistration === "function",
+      typeof Notification === "function");
+    if (plan.via === "worker") {
+      ensureMediaWorker().then(function () {
+        return navigator.serviceWorker.getRegistration("/");
+      }).then(function (reg) {
+        if (reg &&
+            typeof reg.showNotification === "function") {
+          return reg.showNotification("Devon", opts);
+        }
+        if (plan.fallback) viaConstructor();
+      }).catch(function () {
+        if (plan.fallback) viaConstructor();
       });
-      n.onclick = function () {
-        window.focus();
-        jumpToNew();
-        n.close();
-      };
-    } catch (e) { /* badge/title still carry it */ }
+    } else if (plan.via === "constructor") {
+      viaConstructor();
+    }
   }
   function paintUnreadBadge(count) {
     /* Installed-app icon badge (audit99 manifest):
@@ -16571,6 +16631,18 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     window.addEventListener("focus", function () {
       refreshUnread(false);
     });
+    if ("serviceWorker" in navigator &&
+        navigator.serviceWorker.addEventListener) {
+      navigator.serviceWorker.addEventListener(
+        "message", function (ev) {
+          if (ev.data &&
+              ev.data.type ===
+                "devon-notification-open") {
+            window.focus();
+            jumpToNew();
+          }
+        });
+    }
     notifyWantAppliers.push(function (want) {
       unreadNotifyOn = want;
       syncNotifyToggle();
