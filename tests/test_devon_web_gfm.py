@@ -88,7 +88,16 @@ console.log(JSON.stringify(out));
         self.assertEqual(r["nested"][2]["type"], "strong")
         self.assertEqual(r["nested"][2]["children"][0]["type"],
                          "del")
-        for key in ("single", "unclosed", "spaced"):
+        # Single tilde is subscript now (audit157):
+        # ~approx~ subs, spaced ~5 or ~10 stays literal.
+        self.assertEqual(r["single"][0]["type"], "sub")
+        self.assertEqual(
+            r["single"][0]["children"],
+            [{"type": "text", "text": "approx"}])
+        self.assertIn("~5 or ~10 min",
+                      "".join(t.get("text", "")
+                              for t in r["single"]))
+        for key in ("unclosed", "spaced"):
             self.assertTrue(
                 all(t["type"] == "text" for t in r[key]),
                 key + " stays literal: " + json.dumps(r[key]))

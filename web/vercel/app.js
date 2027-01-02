@@ -2378,6 +2378,12 @@ function readAloudSpeechText(raw) {
   text = text.replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/__([^_]+)__/g, "$1")
     .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/==(?![=\s])([^=\n]*?[^\s=])==(?!=)/g,
+      "$1")
+    .replace(/\^(?![\s^])([^\s^]{1,50}?)\^(?!\^)/g,
+      "$1")
+    .replace(/~(?![~\s])([^\s~]{1,50}?)~(?![~])/g,
+      "$1")
     .replace(/\*([^*]+)\*/g, "$1");
   text = text.replace(/\s+/g, " ")
     .replace(/\s+([,.!?;:])/g, "$1")
@@ -16976,6 +16982,11 @@ function codeItemLabel(item) {
  * highlight spans stripped, entities decoded),
  * so it copies, lists and is skipped in speech
  * exactly like a markdown fence.
+ * Extended-markdown marks (==highlight==,
+ * ~subscript~, ^superscript^) render through the
+ * same mark/sub/sup tokens as the HTML subset;
+ * comparisons, ===, empty/unclosed forms and
+ * spaced script forms stay literal.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 /* HTML entities a model emits when it copies from a web
@@ -17544,7 +17555,7 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (rest[0] === "\\" && rest.length > 1 &&
-        "*_`[]~!$|\\".indexOf(rest[1]) !== -1) {
+        "*_`[]~!$|=^\\".indexOf(rest[1]) !== -1) {
       buf += rest[1]; i += 2; continue;
     }
     if (rest[0] === "`") {
@@ -17907,6 +17918,36 @@ function richInlineTokens(text, allowLinks) {
         m[1].indexOf("\n\n") === -1) {
       flush();
       out.push({ type: "del",
+        children: richInlineTokens(m[1], allowLinks) });
+      i += m[0].length; continue;
+    }
+    /* Extended-markdown marks: ==highlight==,
+     * ~subscript~ and ^superscript^ render through
+     * the same mark/sub/sup tokens as the HTML
+     * subset. Script forms take no spaces inside,
+     * so x^2 + y^2, ~/notes and ~5 kg stay literal;
+     * comparisons (a == b), ===, empty and unclosed
+     * forms stay literal too. ~~strike~~ above wins
+     * over subscript. */
+    if ((m = rest.match(
+          /^==(?![=\s])([\s\S]*?[^\s=])==(?!=)/)) &&
+        m[1].indexOf("\n\n") === -1) {
+      flush();
+      out.push({ type: "mark",
+        children: richInlineTokens(m[1], allowLinks) });
+      i += m[0].length; continue;
+    }
+    if ((m = rest.match(
+          /^\^(?![\s^])([^\s^]{1,50}?)\^(?!\^)/))) {
+      flush();
+      out.push({ type: "sup",
+        children: richInlineTokens(m[1], allowLinks) });
+      i += m[0].length; continue;
+    }
+    if ((m = rest.match(
+          /^~(?![~\s])([^\s~]{1,50}?)~(?![~])/))) {
+      flush();
+      out.push({ type: "sub",
         children: richInlineTokens(m[1], allowLinks) });
       i += m[0].length; continue;
     }
