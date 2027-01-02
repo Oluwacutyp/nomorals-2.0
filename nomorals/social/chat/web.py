@@ -4803,7 +4803,7 @@ function searchDeepLinkCleanQuery(raw) {
     if (c < 32 || c === 127) return "";
   }
   if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session)[\s\\u001c-\\u001f\\u0085]*[:=]/i
-      .test(q)) return "";
+      .test(q.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").replace(/[\\uff1a\\uff1d]/g, "="))) return "";
   return q;
 }
 function searchDeepLinkCleanDay(raw) {
@@ -5217,7 +5217,7 @@ function browserDeepLinkClean(raw) {
   }
   if (key.indexOf("://") >= 0) return "";
   if (/(token|password|passwd|secret|api[_ -]?key|bearer|authorization|cookie)[\s\\u001c-\\u001f\\u0085]*[:=]/i
-      .test(key)) return "";
+      .test(key.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").replace(/[\\uff1a\\uff1d]/g, "="))) return "";
   return key;
 }
 function browserDeepLinkDecode(raw) {
@@ -5378,7 +5378,7 @@ function pairDeepLinkCleanLabel(raw) {
     return "";
   }
   if (/(token|password|passwd|secret|api[_ -]?key|bearer|authorization|cookie|pairing[_ -]?code|login[_ -]?code)[\s\\u001c-\\u001f\\u0085]*[:=]/i
-      .test(label)) return "";
+      .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").replace(/[\\uff1a\\uff1d]/g, "="))) return "";
   return label;
 }
 function pairDeepLinkKey(account) {
@@ -5637,8 +5637,17 @@ function hashHistoryCleanHash(raw) {
       .test(raw)) return "";
   if (raw.indexOf("//") >= 0 ||
       raw.charAt(raw.length - 1) === "/") return "";
-  if (/(token|password|passwd|secret|api[-_]?key|authorization|bearer|cookie|session)(%20|%09|%0a|%0b|%0c|%0d|%1c|%1d|%1e|%1f|%c2%85|%c2%a0)*(%3d|%3a)/i
-      .test(raw)) return "";
+  var hashProbe = raw
+    .replace(/%(c2%ad|e1%a0%8e|e2%80%(8[b-f]|a[a-e])|e2%81%(a[0-4]|a[6-9])|ef%bb%bf)/gi, "")
+    .replace(/%ef%bc%(9a|9d)/gi, "%3d")
+    .replace(/%([0-9a-f]{2})/gi,
+      function (m, hex) {
+        var code = parseInt(hex, 16);
+        return code < 128
+          ? String.fromCharCode(code) : m;
+      });
+  if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session)(?:[\\s\\u0000-\\u001f\\u007f\\u0085]|%20|%09|%0a|%0b|%0c|%0d|%1c|%1d|%1e|%1f|%c2%85|%c2%a0)*[:=]/i
+      .test(hashProbe)) return "";
   return raw;
 }
 function hashHistoryMode(raw) {
@@ -26607,6 +26616,9 @@ _FAVOURITE_CREDENTIAL_RE = re.compile(
     r"bearer|authorization|cookie|"
     r"pairing[_ -]?code|login[_ -]?code)\s*[:=]",
     re.IGNORECASE)
+_FAVOURITE_FORMAT_RE = re.compile(
+    "[\u00ad\u180e\u200b-\u200f\u202a-\u202e"
+    "\u2060-\u2064\u2066-\u2069\ufeff]")
 _FAVOURITE_PHONE_RE = re.compile(
     r"^[+0-9][0-9 .()-]{6,}$")
 
@@ -26629,7 +26641,10 @@ def _favourite_label(raw: str, *, cap: int,
         return ""
     if extra_bad and _FAVOURITE_PHONE_RE.match(label):
         return ""
-    if _FAVOURITE_CREDENTIAL_RE.search(label):
+    probe = _FAVOURITE_FORMAT_RE.sub("", label)
+    probe = probe.replace("\uff1a", "=")\
+        .replace("\uff1d", "=")
+    if _FAVOURITE_CREDENTIAL_RE.search(probe):
         return ""
     return label
 
