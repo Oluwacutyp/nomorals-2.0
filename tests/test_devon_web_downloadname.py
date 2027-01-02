@@ -58,7 +58,10 @@ CASES = [
      "caf\u00e9 \U0001f600.png"),
     ("../evil\\path.pdf", "..-evil-path.pdf"),
     (".hidden", ".hidden"),
-    ("a" * 199 + "\U0001f600.png", "a" * 199),
+    # Consol105: the stem caps, the extension
+    # survives (was "a" * 199, extension amputated).
+    ("a" * 199 + "\U0001f600.png",
+     "a" * 196 + ".png"),
 ]
 
 
@@ -130,8 +133,8 @@ console.log(JSON.stringify(out));
             if raw == "\u200b\ufeff.txt":
                 want = "txt"
             if raw.startswith("a" * 199):
-                # Server cap is 120 graphemes.
-                want = "a" * 120
+                # Server cap 120 graphemes incl. ext.
+                want = "a" * 116 + ".png"
             ref = MediaRef(path="/tmp/x", name=raw)
             self.assertEqual(
                 web_mod._media_name(

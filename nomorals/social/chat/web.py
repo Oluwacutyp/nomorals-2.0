@@ -13279,52 +13279,97 @@ function documentItemLabel(row) {
   return parts.join(" · ");
 }
 function documentDownloadName(row) {
-  var raw = String((row && row.name) || "file");
-  var out = "";
-  for (var i = 0; i < raw.length && out.length < 200;
-      i += 1) {
-    var ch = raw.charAt(i);
-    var code = raw.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      var next = raw.charCodeAt(i + 1);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) {
-        continue;
-      }
-      if (code === 0xdb40 && next <= 0xdc7f) {
+  var raw = String((row && row.name) ||
+    "file");
+  /* The stem is capped, never the extension: a long
+   * report.pdf must not save extensionless, and
+   * 200 CJK/emoji units exceed the 255-byte name
+   * limit, so the budget is units and bytes. */
+  var clean = function (s, maxUnits, maxBytes) {
+    var out = "", bytes = 0;
+    for (var i = 0; i < s.length; i += 1) {
+      var ch = s.charAt(i);
+      var code = s.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        var next = s.charCodeAt(i + 1);
+        if (!(next >= 0xdc00 && next <= 0xdfff)) {
+          continue;
+        }
+        var point = 0x10000 +
+          ((code - 0xd800) << 10) +
+          (next - 0xdc00);
         i += 1;
+        if ((point >= 0xe0001 &&
+             point <= 0xe007f) ||
+            (point >= 0x1bca0 &&
+             point <= 0x1bca3) ||
+            (point >= 0x1d173 &&
+             point <= 0x1d17a)) {
+          continue;
+        }
+        if (out.length + 2 > maxUnits ||
+            bytes + 4 > maxBytes) break;
+        out += ch + s.charAt(i);
+        bytes += 4;
         continue;
       }
-      if (out.length + 2 > 200) break;
-      out += ch + raw.charAt(i + 1);
-      i += 1;
-      continue;
+      if (code >= 0xdc00 && code <= 0xdfff) {
+        continue;
+      }
+      if (code === 0x200b || code === 0x200e ||
+          code === 0x200f || code === 0xfeff ||
+          code === 0x00ad || code === 0x061c ||
+          code === 0x180e || code === 0x034f ||
+          code === 0x17b4 || code === 0x17b5 ||
+          (code >= 0x202a && code <= 0x202e) ||
+          (code >= 0x2060 && code <= 0x206f) ||
+          (code >= 0xfff9 && code <= 0xfffb) ||
+          (code >= 0x80 && code <= 0x9f)) {
+        continue;
+      }
+      var size = code < 0x80 ? 1 :
+        code < 0x800 ? 2 : 3;
+      if (out.length + 1 > maxUnits ||
+          bytes + size > maxBytes) break;
+      bytes += size;
+      out += (ch === "/" || code === 92 ||
+        code < 32 || code === 127 ||
+        '<>:"|?*'.indexOf(ch) >= 0) ? "-" : ch;
     }
-    if (code >= 0xdc00 && code <= 0xdfff) continue;
-    if (code === 0x200b || code === 0x200e ||
-        code === 0x200f || code === 0xfeff ||
-        code === 0x00ad || code === 0x061c ||
-        code === 0x180e ||
-        (code >= 0x202a && code <= 0x202e) ||
-        (code >= 0x2060 && code <= 0x2064) ||
-        (code >= 0x2066 && code <= 0x2069) ||
-        (code >= 0x80 && code <= 0x9f)) {
-      continue;
+    return out;
+  };
+  var ext = "", stemRaw = raw;
+  var match = raw.match(
+    /\.(tar\.(?:gz|bz2|xz|zst)|[^\s.]{1,32})[. ]*$/i);
+  if (match && match.index > 0) {
+    ext = "." + clean(match[1], 40, 40)
+      .replace(/[. ]+$/, "");
+    if (ext.length > 1) {
+      stemRaw = raw.slice(0, match.index);
+    } else {
+      ext = "";
     }
-    out += (ch === "/" || code === 92 || code < 32 ||
-      code === 127 || '<>:"|?*'.indexOf(ch) >= 0)
-      ? "-" : ch;
   }
-  out = out.replace(/[. ]+$/, "");
-  var dot = out.indexOf(".");
-  var stem = (dot < 0 ? out : out.slice(0, dot))
-    .replace(/[. ]+$/, "");
-  var lower = stem.toLowerCase();
+  var extBytes = 0;
+  for (var j = 0; j < ext.length; j += 1) {
+    var ec = ext.charCodeAt(j);
+    extBytes += ec < 0x80 ? 1 : ec < 0x800 ? 2 :
+      ec >= 0xd800 && ec <= 0xdbff ? 2 : 3;
+  }
+  var stem = clean(stemRaw, 200 - ext.length,
+    240 - extBytes).replace(/[. ]+$/, "");
+  var firstDot = stem.indexOf(".");
+  var device = (firstDot < 0 ? stem :
+    stem.slice(0, firstDot)).replace(/[. ]+$/, "");
+  var lower = device.toLowerCase();
   if (["con", "prn", "aux", "nul", "conin$",
         "conout$"].indexOf(lower) >= 0 ||
-      /^(com|lpt)[0-9]$/.test(lower)) {
-    out = stem + "_" + (dot < 0 ? "" : out.slice(dot));
+      /^(com|lpt)[0-9\\u00b9\\u00b2\\u00b3]$/
+        .test(lower)) {
+    stem = device + "_" + (firstDot < 0 ? "" :
+      stem.slice(firstDot));
   }
-  return out || "file";
+  return (stem + ext) || "file";
 }
 function documentDownloadStateLabel(state) {
   if (state === "loading") return "Fetching document…";
@@ -13442,52 +13487,97 @@ function imageItemLabel(row) {
   return parts.join(" · ");
 }
 function imageDownloadName(row) {
-  var raw = String((row && row.name) || "file");
-  var out = "";
-  for (var i = 0; i < raw.length && out.length < 200;
-      i += 1) {
-    var ch = raw.charAt(i);
-    var code = raw.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      var next = raw.charCodeAt(i + 1);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) {
-        continue;
-      }
-      if (code === 0xdb40 && next <= 0xdc7f) {
+  var raw = String((row && row.name) ||
+    "file");
+  /* The stem is capped, never the extension: a long
+   * report.pdf must not save extensionless, and
+   * 200 CJK/emoji units exceed the 255-byte name
+   * limit, so the budget is units and bytes. */
+  var clean = function (s, maxUnits, maxBytes) {
+    var out = "", bytes = 0;
+    for (var i = 0; i < s.length; i += 1) {
+      var ch = s.charAt(i);
+      var code = s.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        var next = s.charCodeAt(i + 1);
+        if (!(next >= 0xdc00 && next <= 0xdfff)) {
+          continue;
+        }
+        var point = 0x10000 +
+          ((code - 0xd800) << 10) +
+          (next - 0xdc00);
         i += 1;
+        if ((point >= 0xe0001 &&
+             point <= 0xe007f) ||
+            (point >= 0x1bca0 &&
+             point <= 0x1bca3) ||
+            (point >= 0x1d173 &&
+             point <= 0x1d17a)) {
+          continue;
+        }
+        if (out.length + 2 > maxUnits ||
+            bytes + 4 > maxBytes) break;
+        out += ch + s.charAt(i);
+        bytes += 4;
         continue;
       }
-      if (out.length + 2 > 200) break;
-      out += ch + raw.charAt(i + 1);
-      i += 1;
-      continue;
+      if (code >= 0xdc00 && code <= 0xdfff) {
+        continue;
+      }
+      if (code === 0x200b || code === 0x200e ||
+          code === 0x200f || code === 0xfeff ||
+          code === 0x00ad || code === 0x061c ||
+          code === 0x180e || code === 0x034f ||
+          code === 0x17b4 || code === 0x17b5 ||
+          (code >= 0x202a && code <= 0x202e) ||
+          (code >= 0x2060 && code <= 0x206f) ||
+          (code >= 0xfff9 && code <= 0xfffb) ||
+          (code >= 0x80 && code <= 0x9f)) {
+        continue;
+      }
+      var size = code < 0x80 ? 1 :
+        code < 0x800 ? 2 : 3;
+      if (out.length + 1 > maxUnits ||
+          bytes + size > maxBytes) break;
+      bytes += size;
+      out += (ch === "/" || code === 92 ||
+        code < 32 || code === 127 ||
+        '<>:"|?*'.indexOf(ch) >= 0) ? "-" : ch;
     }
-    if (code >= 0xdc00 && code <= 0xdfff) continue;
-    if (code === 0x200b || code === 0x200e ||
-        code === 0x200f || code === 0xfeff ||
-        code === 0x00ad || code === 0x061c ||
-        code === 0x180e ||
-        (code >= 0x202a && code <= 0x202e) ||
-        (code >= 0x2060 && code <= 0x2064) ||
-        (code >= 0x2066 && code <= 0x2069) ||
-        (code >= 0x80 && code <= 0x9f)) {
-      continue;
+    return out;
+  };
+  var ext = "", stemRaw = raw;
+  var match = raw.match(
+    /\.(tar\.(?:gz|bz2|xz|zst)|[^\s.]{1,32})[. ]*$/i);
+  if (match && match.index > 0) {
+    ext = "." + clean(match[1], 40, 40)
+      .replace(/[. ]+$/, "");
+    if (ext.length > 1) {
+      stemRaw = raw.slice(0, match.index);
+    } else {
+      ext = "";
     }
-    out += (ch === "/" || code === 92 || code < 32 ||
-      code === 127 || '<>:"|?*'.indexOf(ch) >= 0)
-      ? "-" : ch;
   }
-  out = out.replace(/[. ]+$/, "");
-  var dot = out.indexOf(".");
-  var stem = (dot < 0 ? out : out.slice(0, dot))
-    .replace(/[. ]+$/, "");
-  var lower = stem.toLowerCase();
+  var extBytes = 0;
+  for (var j = 0; j < ext.length; j += 1) {
+    var ec = ext.charCodeAt(j);
+    extBytes += ec < 0x80 ? 1 : ec < 0x800 ? 2 :
+      ec >= 0xd800 && ec <= 0xdbff ? 2 : 3;
+  }
+  var stem = clean(stemRaw, 200 - ext.length,
+    240 - extBytes).replace(/[. ]+$/, "");
+  var firstDot = stem.indexOf(".");
+  var device = (firstDot < 0 ? stem :
+    stem.slice(0, firstDot)).replace(/[. ]+$/, "");
+  var lower = device.toLowerCase();
   if (["con", "prn", "aux", "nul", "conin$",
         "conout$"].indexOf(lower) >= 0 ||
-      /^(com|lpt)[0-9]$/.test(lower)) {
-    out = stem + "_" + (dot < 0 ? "" : out.slice(dot));
+      /^(com|lpt)[0-9\\u00b9\\u00b2\\u00b3]$/
+        .test(lower)) {
+    stem = device + "_" + (firstDot < 0 ? "" :
+      stem.slice(firstDot));
   }
-  return out || "file";
+  return (stem + ext) || "file";
 }
 function imageDownloadStateLabel(state) {
   if (state === "loading") return "Fetching image…";
@@ -13605,52 +13695,97 @@ function videoItemLabel(row) {
   return parts.join(" · ");
 }
 function videoDownloadName(row) {
-  var raw = String((row && row.name) || "file");
-  var out = "";
-  for (var i = 0; i < raw.length && out.length < 200;
-      i += 1) {
-    var ch = raw.charAt(i);
-    var code = raw.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      var next = raw.charCodeAt(i + 1);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) {
-        continue;
-      }
-      if (code === 0xdb40 && next <= 0xdc7f) {
+  var raw = String((row && row.name) ||
+    "file");
+  /* The stem is capped, never the extension: a long
+   * report.pdf must not save extensionless, and
+   * 200 CJK/emoji units exceed the 255-byte name
+   * limit, so the budget is units and bytes. */
+  var clean = function (s, maxUnits, maxBytes) {
+    var out = "", bytes = 0;
+    for (var i = 0; i < s.length; i += 1) {
+      var ch = s.charAt(i);
+      var code = s.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        var next = s.charCodeAt(i + 1);
+        if (!(next >= 0xdc00 && next <= 0xdfff)) {
+          continue;
+        }
+        var point = 0x10000 +
+          ((code - 0xd800) << 10) +
+          (next - 0xdc00);
         i += 1;
+        if ((point >= 0xe0001 &&
+             point <= 0xe007f) ||
+            (point >= 0x1bca0 &&
+             point <= 0x1bca3) ||
+            (point >= 0x1d173 &&
+             point <= 0x1d17a)) {
+          continue;
+        }
+        if (out.length + 2 > maxUnits ||
+            bytes + 4 > maxBytes) break;
+        out += ch + s.charAt(i);
+        bytes += 4;
         continue;
       }
-      if (out.length + 2 > 200) break;
-      out += ch + raw.charAt(i + 1);
-      i += 1;
-      continue;
+      if (code >= 0xdc00 && code <= 0xdfff) {
+        continue;
+      }
+      if (code === 0x200b || code === 0x200e ||
+          code === 0x200f || code === 0xfeff ||
+          code === 0x00ad || code === 0x061c ||
+          code === 0x180e || code === 0x034f ||
+          code === 0x17b4 || code === 0x17b5 ||
+          (code >= 0x202a && code <= 0x202e) ||
+          (code >= 0x2060 && code <= 0x206f) ||
+          (code >= 0xfff9 && code <= 0xfffb) ||
+          (code >= 0x80 && code <= 0x9f)) {
+        continue;
+      }
+      var size = code < 0x80 ? 1 :
+        code < 0x800 ? 2 : 3;
+      if (out.length + 1 > maxUnits ||
+          bytes + size > maxBytes) break;
+      bytes += size;
+      out += (ch === "/" || code === 92 ||
+        code < 32 || code === 127 ||
+        '<>:"|?*'.indexOf(ch) >= 0) ? "-" : ch;
     }
-    if (code >= 0xdc00 && code <= 0xdfff) continue;
-    if (code === 0x200b || code === 0x200e ||
-        code === 0x200f || code === 0xfeff ||
-        code === 0x00ad || code === 0x061c ||
-        code === 0x180e ||
-        (code >= 0x202a && code <= 0x202e) ||
-        (code >= 0x2060 && code <= 0x2064) ||
-        (code >= 0x2066 && code <= 0x2069) ||
-        (code >= 0x80 && code <= 0x9f)) {
-      continue;
+    return out;
+  };
+  var ext = "", stemRaw = raw;
+  var match = raw.match(
+    /\.(tar\.(?:gz|bz2|xz|zst)|[^\s.]{1,32})[. ]*$/i);
+  if (match && match.index > 0) {
+    ext = "." + clean(match[1], 40, 40)
+      .replace(/[. ]+$/, "");
+    if (ext.length > 1) {
+      stemRaw = raw.slice(0, match.index);
+    } else {
+      ext = "";
     }
-    out += (ch === "/" || code === 92 || code < 32 ||
-      code === 127 || '<>:"|?*'.indexOf(ch) >= 0)
-      ? "-" : ch;
   }
-  out = out.replace(/[. ]+$/, "");
-  var dot = out.indexOf(".");
-  var stem = (dot < 0 ? out : out.slice(0, dot))
-    .replace(/[. ]+$/, "");
-  var lower = stem.toLowerCase();
+  var extBytes = 0;
+  for (var j = 0; j < ext.length; j += 1) {
+    var ec = ext.charCodeAt(j);
+    extBytes += ec < 0x80 ? 1 : ec < 0x800 ? 2 :
+      ec >= 0xd800 && ec <= 0xdbff ? 2 : 3;
+  }
+  var stem = clean(stemRaw, 200 - ext.length,
+    240 - extBytes).replace(/[. ]+$/, "");
+  var firstDot = stem.indexOf(".");
+  var device = (firstDot < 0 ? stem :
+    stem.slice(0, firstDot)).replace(/[. ]+$/, "");
+  var lower = device.toLowerCase();
   if (["con", "prn", "aux", "nul", "conin$",
         "conout$"].indexOf(lower) >= 0 ||
-      /^(com|lpt)[0-9]$/.test(lower)) {
-    out = stem + "_" + (dot < 0 ? "" : out.slice(dot));
+      /^(com|lpt)[0-9\\u00b9\\u00b2\\u00b3]$/
+        .test(lower)) {
+    stem = device + "_" + (firstDot < 0 ? "" :
+      stem.slice(firstDot));
   }
-  return out || "file";
+  return (stem + ext) || "file";
 }
 function videoPlayStateLabel(state) {
   if (state === "loading") return "Loading video…";
@@ -23697,52 +23832,97 @@ function lightboxCaption(m){
     (m.role==="you"?"You":"Devon")+
     (sentName?" (sent on "+sentName+")":"");}
 function lightboxDownloadName(m) {
-  var raw = String((m && m.name) || "image");
-  var out = "";
-  for (var i = 0; i < raw.length && out.length < 200;
-      i += 1) {
-    var ch = raw.charAt(i);
-    var code = raw.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      var next = raw.charCodeAt(i + 1);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) {
-        continue;
-      }
-      if (code === 0xdb40 && next <= 0xdc7f) {
+  var raw = String((m && m.name) ||
+    "image");
+  /* The stem is capped, never the extension: a long
+   * report.pdf must not save extensionless, and
+   * 200 CJK/emoji units exceed the 255-byte name
+   * limit, so the budget is units and bytes. */
+  var clean = function (s, maxUnits, maxBytes) {
+    var out = "", bytes = 0;
+    for (var i = 0; i < s.length; i += 1) {
+      var ch = s.charAt(i);
+      var code = s.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        var next = s.charCodeAt(i + 1);
+        if (!(next >= 0xdc00 && next <= 0xdfff)) {
+          continue;
+        }
+        var point = 0x10000 +
+          ((code - 0xd800) << 10) +
+          (next - 0xdc00);
         i += 1;
+        if ((point >= 0xe0001 &&
+             point <= 0xe007f) ||
+            (point >= 0x1bca0 &&
+             point <= 0x1bca3) ||
+            (point >= 0x1d173 &&
+             point <= 0x1d17a)) {
+          continue;
+        }
+        if (out.length + 2 > maxUnits ||
+            bytes + 4 > maxBytes) break;
+        out += ch + s.charAt(i);
+        bytes += 4;
         continue;
       }
-      if (out.length + 2 > 200) break;
-      out += ch + raw.charAt(i + 1);
-      i += 1;
-      continue;
+      if (code >= 0xdc00 && code <= 0xdfff) {
+        continue;
+      }
+      if (code === 0x200b || code === 0x200e ||
+          code === 0x200f || code === 0xfeff ||
+          code === 0x00ad || code === 0x061c ||
+          code === 0x180e || code === 0x034f ||
+          code === 0x17b4 || code === 0x17b5 ||
+          (code >= 0x202a && code <= 0x202e) ||
+          (code >= 0x2060 && code <= 0x206f) ||
+          (code >= 0xfff9 && code <= 0xfffb) ||
+          (code >= 0x80 && code <= 0x9f)) {
+        continue;
+      }
+      var size = code < 0x80 ? 1 :
+        code < 0x800 ? 2 : 3;
+      if (out.length + 1 > maxUnits ||
+          bytes + size > maxBytes) break;
+      bytes += size;
+      out += (ch === "/" || code === 92 ||
+        code < 32 || code === 127 ||
+        '<>:"|?*'.indexOf(ch) >= 0) ? "-" : ch;
     }
-    if (code >= 0xdc00 && code <= 0xdfff) continue;
-    if (code === 0x200b || code === 0x200e ||
-        code === 0x200f || code === 0xfeff ||
-        code === 0x00ad || code === 0x061c ||
-        code === 0x180e ||
-        (code >= 0x202a && code <= 0x202e) ||
-        (code >= 0x2060 && code <= 0x2064) ||
-        (code >= 0x2066 && code <= 0x2069) ||
-        (code >= 0x80 && code <= 0x9f)) {
-      continue;
+    return out;
+  };
+  var ext = "", stemRaw = raw;
+  var match = raw.match(
+    /\.(tar\.(?:gz|bz2|xz|zst)|[^\s.]{1,32})[. ]*$/i);
+  if (match && match.index > 0) {
+    ext = "." + clean(match[1], 40, 40)
+      .replace(/[. ]+$/, "");
+    if (ext.length > 1) {
+      stemRaw = raw.slice(0, match.index);
+    } else {
+      ext = "";
     }
-    out += (ch === "/" || code === 92 || code < 32 ||
-      code === 127 || '<>:"|?*'.indexOf(ch) >= 0)
-      ? "-" : ch;
   }
-  out = out.replace(/[. ]+$/, "");
-  var dot = out.indexOf(".");
-  var stem = (dot < 0 ? out : out.slice(0, dot))
-    .replace(/[. ]+$/, "");
-  var lower = stem.toLowerCase();
+  var extBytes = 0;
+  for (var j = 0; j < ext.length; j += 1) {
+    var ec = ext.charCodeAt(j);
+    extBytes += ec < 0x80 ? 1 : ec < 0x800 ? 2 :
+      ec >= 0xd800 && ec <= 0xdbff ? 2 : 3;
+  }
+  var stem = clean(stemRaw, 200 - ext.length,
+    240 - extBytes).replace(/[. ]+$/, "");
+  var firstDot = stem.indexOf(".");
+  var device = (firstDot < 0 ? stem :
+    stem.slice(0, firstDot)).replace(/[. ]+$/, "");
+  var lower = device.toLowerCase();
   if (["con", "prn", "aux", "nul", "conin$",
         "conout$"].indexOf(lower) >= 0 ||
-      /^(com|lpt)[0-9]$/.test(lower)) {
-    out = stem + "_" + (dot < 0 ? "" : out.slice(dot));
+      /^(com|lpt)[0-9\\u00b9\\u00b2\\u00b3]$/
+        .test(lower)) {
+    stem = device + "_" + (firstDot < 0 ? "" :
+      stem.slice(firstDot));
   }
-  return out || "image";
+  return (stem + ext) || "image";
 }
 function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
   var items=Array.isArray(list)?list:[];
@@ -29726,7 +29906,8 @@ def _download_safe_name(name: str) -> str:
     illegal characters dashed, trailing dots/spaces
     trimmed, device-name stems suffixed."""
     name = "".join(
-        "-" if c in '<>:"|?*' else c for c in name)
+        "-" if c in '<>:"|?*' else c for c in name
+        if c not in "\u034f\u17b4\u17b5")
     name = name.rstrip(" .")
     stem, dot, rest = name.partition(".")
     stem = stem.rstrip(" .")
@@ -29735,17 +29916,40 @@ def _download_safe_name(name: str) -> str:
             "conout$") or (
             len(stem) == 4
             and stem[:3].lower() in ("com", "lpt")
-            and stem[3].isdigit()):
+            and (stem[3].isdigit()
+                 or stem[3] in "\u00b9\u00b2\u00b3")):
         name = stem + "_" + dot + rest
     return name
+
+
+def _cap_media_name(name: str) -> str:
+    """Cap a media name at 120 graphemes and 240
+    bytes, cutting the stem so the extension (incl.
+    .tar.gz) survives: a long report.pdf must not
+    save extensionless, and 120 CJK graphemes
+    exceed the 255-byte filesystem name limit."""
+    ext = ""
+    match = re.search(
+        r"\.(tar\.(?:gz|bz2|xz|zst)|[^\s.]{1,32})"
+        r"[. ]*$", name, re.I)
+    if match and match.start() > 0:
+        ext = "." + match.group(1)
+        name = name[:match.start()]
+    stem = _grapheme_cap(
+        name.rstrip(" ."), 120 - len(ext))
+    stem = stem.rstrip(" .")
+    while stem and len(
+            (stem + ext).encode()) > 240:
+        stem = stem[:-1].rstrip(" .")
+    return stem + ext
 
 
 def _media_name(media: MediaRef, mime: str) -> str:
     """A display/download name with no path, quotes or controls."""
     raw = os.path.basename(str(media.name or media.path or ""))
     name = "".join(c for c in raw if c.isprintable() and c not in '\\/')
-    name = _grapheme_cap(name.strip(" ."), 120)
-    name = _download_safe_name(name)
+    name = _cap_media_name(
+        _download_safe_name(name.strip(" .")))
     if not name:
         ext = mimetypes.guess_extension(mime) or ""
         name = "media" + ext
@@ -29772,8 +29976,8 @@ def _clean_media_descriptor(raw: Any) -> dict[str, Any] | None:
         c for c in os.path.basename(
             _clean_str(raw.get("name"), "file") or "file")
         if c.isprintable() and c not in '\\/').strip(" .")
-    name = _grapheme_cap(name, 120)
-    name = _download_safe_name(name)
+    name = _cap_media_name(
+        _download_safe_name(name))
     caption = _clean_str(raw.get("caption"))
     descriptor = {
         "id": media_id, "kind": kind, "name": name or "file",
@@ -37559,8 +37763,8 @@ class WebAdapter(ChatAdapter):
                 if c.isprintable() and c not in '\\/').strip(" .")
             self._media[media_id] = {
                 "path": bin_path, "mime": mime, "kind": kind,
-                "name": _download_safe_name(
-                    _grapheme_cap(name, 120))
+                "name": _cap_media_name(
+                    _download_safe_name(name))
                 or "media", "size": size,
                 "expires": expires, "seen": seen, "stored": True,
             }
