@@ -5844,6 +5844,20 @@ function cleanRecentHashes(raw) {
   });
   return out.slice(0, RECENTS_CAP);
 }
+function recentOpTerminalRefusal(status, code) {
+  /* The deterministic server refusal of a
+   * recent op: a visit or clear naming a
+   * message that does not exist yet or a
+   * pending send (the place-identity squat
+   * refusal) can never succeed on retry, so
+   * the flush drops the op instead of letting
+   * it poison the head of the queue and block
+   * every honest visit or clear behind it.
+   * Transient failures (offline, 5xx) keep
+   * the op. */
+  return status === 400 &&
+    code === "invalid_recent";
+}
 function cleanRecentOps(raw) {
   /* Pending visit/clear ops queued while Devon
    * is unreachable; revalidated like stored
@@ -6512,6 +6526,20 @@ function cleanFavouriteHashes(raw) {
   });
   return out.slice(0, FAVOURITES_CAP);
 }
+function favouriteOpTerminalRefusal(
+    status, code) {
+  /* As recentOpTerminalRefusal: a pin naming
+   * a message that does not exist yet or a
+   * pending send is terminally refused, so
+   * the flush drops the op (the pin stays
+   * local-only) instead of letting it poison
+   * the head and block every honest unpin
+   * behind it. The 409 full-list refusal is
+   * handled separately; transient failures
+   * keep the op. */
+  return status === 400 &&
+    code === "invalid_favourite";
+}
 function cleanFavouriteOps(raw) {
   /* Pending pin/unpin ops queued while Devon is
    * unreachable; revalidated like stored
@@ -6744,7 +6772,31 @@ function favouritesFlush() {
     }
     favouritesSyncError = "";
   }).catch(function (err) {
-    if (err && err.status === 409 && op.pinned) {
+    var code = err && err.data && err.data.code;
+    if (err && favouriteOpTerminalRefusal(
+        err.status, code)) {
+      favouritesWrite(FAVOURITES_OPS_KEY,
+        favouritesOps().filter(function (kept) {
+          return kept.hash !== op.hash;
+        }));
+      if (op.pinned) {
+        var refusedLocal =
+          favouritesLocalOnly();
+        if (!refusedLocal.some(function (kept) {
+          return kept.hash === op.hash;
+        })) {
+          favouritesWrite(FAVOURITES_LOCAL_KEY,
+            refusedLocal.concat(
+              [recentEntry(op.hash)]));
+        }
+      }
+      favouritesSyncError = err.message ||
+        "That pin names a message Devon " +
+        "does not have yet — it stays in " +
+        "this browser only.";
+      ok = true;
+    } else if (err && err.status === 409 &&
+        op.pinned) {
       favouritesWrite(FAVOURITES_OPS_KEY,
         favouritesOps().filter(function (kept) {
           return kept.hash !== op.hash;
@@ -7060,7 +7112,22 @@ function recentsFlush() {
       syncSnapBump("recents");
     }
     recentsSyncError = "";
-  }).catch(function () {
+  }).catch(function (err) {
+    var code = err && err.data && err.data.code;
+    if (err && recentOpTerminalRefusal(
+        err.status, code)) {
+      favouritesWrite(RECENTS_OPS_KEY,
+        recentsOps().filter(function (kept) {
+          return kept.hash !== op.hash ||
+            kept.clear !== op.clear;
+        }));
+      recentsSyncError = err.message ||
+        "That place names a message Devon " +
+        "does not have yet — it was not " +
+        "synced.";
+      ok = true;
+      return;
+    }
     recentsSyncError = "Not synced yet " +
       "— kept in this browser until Devon " +
       "is reachable.";
