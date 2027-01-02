@@ -2229,6 +2229,7 @@ function readAloudSpeechText(raw) {
     });
   text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
   text = text.replace(/https?:\/\/[^\s)]+/g, "link");
+  text = text.replace(/``([\\s\\S]*?)``/g, "$1");
   text = text.replace(/`([^`]+)`/g, "$1");
   text = text.replace(/<[^>]+>/g, " ");
   text = text.replace(/&amp;/g, " and ")
@@ -15636,8 +15637,10 @@ function galleryItemLabel(item) {
 function extractEntryLinks(text) {
   var s = String(text === undefined || text === null ? "" : text)
     .slice(0, 20000)
-    .replace(/```[\\s\\S]*?(?:```|$)/g, " ")
-    .replace(/`[^`\\n]*`/g, " ");
+    .replace(/```[\\s\\S]*?(?:```|$)/g, " ");
+  var codeSpans = [];
+  s = richMaskCodeSpans(s, codeSpans)
+    .replace(/\\u0000[0-9]+\\u0000/g, " ");
   s = resolveRichRefs(s);
   var out = [], seen = Object.create(null);
   function add(href, label) {
@@ -16079,17 +16082,44 @@ function parseCodeSegments(text) {
 }
 function parseInlineCode(text) {
   var s = String(text === undefined || text === null ? "" : text);
-  var out = [], re = /`([^`\\n]+)`/g, pos = 0, m;
-  while ((m = re.exec(s)) !== null) {
-    if (m.index > pos) {
-      out.push({ text: s.slice(pos, m.index), code: false });
+  var out = [], buf = "", i = 0;
+  function flush() {
+    if (buf) { out.push({ text: buf, code: false }); buf = ""; }
+  }
+  while (i < s.length) {
+    if (s[i] !== "`") { buf += s[i]; i++; continue; }
+    var open = 0;
+    while (s[i + open] === "`") open++;
+    var j = i + open, body = null, end = 0;
+    if (open <= 10) {
+      while (j < s.length && j < i + 2000 &&
+             s[j] !== "\\n") {
+        if (s[j] === "`") {
+          var run = 0;
+          while (s[j + run] === "`") run++;
+          if (run === open) {
+            body = s.slice(i + open, j);
+            end = j + run;
+            break;
+          }
+          j += run; continue;
+        }
+        j++;
+      }
     }
-    out.push({ text: m[1], code: true });
-    pos = m.index + m[0].length;
+    if (body === null) {
+      buf += s.slice(i, i + open); i += open; continue;
+    }
+    if (body.length > 1 && body[0] === " " &&
+        body[body.length - 1] === " " && body.trim()) {
+      body = body.slice(1, -1);
+    }
+    flush();
+    out.push({ text: body, code: true });
+    i = end;
   }
-  if (pos < s.length || !out.length) {
-    out.push({ text: s.slice(pos), code: false });
-  }
+  flush();
+  if (!out.length) out.push({ text: "", code: false });
   return out;
 }
 function codeBlockLabel(lang) {
@@ -16274,7 +16304,9 @@ function codeItemLabel(item) {
  * becomes a definition list tying term to meaning.
  * A fenced code block inside a details section (or a
  * quote) renders as code inside the fold, not as
- * literal fence words.
+ * literal fence words. A code span may open with a run
+ * of backticks and closes only on a run of the same
+ * length, so code containing a backtick renders whole.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 function safeRichHref(raw) {
@@ -16449,6 +16481,56 @@ function richMathToken(tex) {
       return p.text;
     }).join("") };
 }
+/* A code span opens with a run of backticks and closes
+ * only on a run of the same length, so the double-tick
+ * form can hold code containing a single tick. One
+ * padding space is stripped from each side when both
+ * are present. An unclosed run, or a longer run where
+ * the close should be, stays literal words. */
+function richCodeSpanAt(s, i) {
+  var open = 0;
+  while (s[i + open] === "`") open++;
+  if (!open || open > 10) return null;
+  var j = i + open;
+  while (j < s.length && j < i + 2000) {
+    if (s[j] === "\\n") return null;
+    if (s[j] === "`") {
+      var run = 0;
+      while (s[j + run] === "`") run++;
+      if (run === open) {
+        var body = s.slice(i + open, j);
+        if (body.length > 1 && body[0] === " " &&
+            body[body.length - 1] === " " &&
+            body.trim()) {
+          body = body.slice(1, -1);
+        }
+        return { text: body, length: j + run - i };
+      }
+      j += run; continue;
+    }
+    j++;
+  }
+  return null;
+}
+function richMaskCodeSpans(line, spans) {
+  var out = "", i = 0;
+  while (i < line.length) {
+    if (line[i] === "`") {
+      var span = richCodeSpanAt(line, i);
+      if (span) {
+        spans.push(line.slice(i, i + span.length));
+        out += "\\u0000" + (spans.length - 1) + "\\u0000";
+        i += span.length; continue;
+      }
+      var run = 0;
+      while (line[i + run] === "`") run++;
+      out += line.slice(i, i + run);
+      i += run; continue;
+    }
+    out += line[i]; i++;
+  }
+  return out;
+}
 function richInlineTokens(text, allowLinks) {
   var s = String(text === undefined || text === null ? "" : text);
   var out = [], buf = "";
@@ -16480,10 +16562,19 @@ function richInlineTokens(text, allowLinks) {
         "*_`[]~!$\\\\".indexOf(rest[1]) !== -1) {
       buf += rest[1]; i += 2; continue;
     }
-    if ((m = rest.match(/^`([^`\\n]+)`/))) {
-      flush();
-      out.push({ type: "code", text: m[1] });
-      i += m[0].length; continue;
+    if (rest[0] === "`") {
+      var span = richCodeSpanAt(s, i);
+      if (span) {
+        flush();
+        out.push({ type: "code", text: span.text });
+        i += span.length;
+      } else {
+        var tickRun = 0;
+        while (rest[tickRun] === "`") tickRun++;
+        buf += rest.slice(0, tickRun);
+        i += tickRun;
+      }
+      continue;
     }
     if ((m = rest.match(/^\\uE000([0-9]{1,3})\\uE001/))) {
       flush();
@@ -16623,14 +16714,21 @@ function splitTableRow(line) {
   if (s.charAt(0) === "|") s = s.slice(1);
   if (s.length && s.charAt(s.length - 1) === "|" &&
       s.charAt(s.length - 2) !== "\\\\") s = s.slice(0, -1);
-  var cells = [], cur = "", code = false;
+  var cells = [], cur = "", codeRun = 0;
   for (var i = 0; i < s.length; i++) {
     var ch = s.charAt(i);
     if (ch === "\\\\" && s.charAt(i + 1) === "|") {
       cur += "|"; i++; continue;
     }
-    if (ch === "`") { code = !code; cur += ch; continue; }
-    if (ch === "|" && !code) {
+    if (ch === "`") {
+      var tickRun = 0;
+      while (s.charAt(i + tickRun) === "`") tickRun++;
+      cur += s.slice(i, i + tickRun);
+      if (!codeRun) codeRun = tickRun;
+      else if (tickRun === codeRun) codeRun = 0;
+      i += tickRun - 1; continue;
+    }
+    if (ch === "|" && !codeRun) {
       cells.push(cur.trim()); cur = ""; continue;
     }
     cur += ch;
@@ -16701,10 +16799,7 @@ function resolveRichRefs(text) {
   }
   function resolveLine(line) {
     var spans = [];
-    var masked = line.replace(/`[^`\\n]*`/g, function (whole) {
-      spans.push(whole);
-      return "\\u0000" + (spans.length - 1) + "\\u0000";
-    });
+    var masked = richMaskCodeSpans(line, spans);
     masked = masked.replace(
       /(!?)\\[([^\\]\\n]*)\\]\\[([^\\]\\n]*)\\]/g,
       function (whole, bang, label, id, offset, wholeLine) {
@@ -16783,10 +16878,7 @@ function extractRichFootnotes(text, keepMarkers) {
   var order = [], nums = Object.create(null);
   function scan(line) {
     var spans = [];
-    var masked = line.replace(/`[^`\\n]*`/g, function (whole) {
-      spans.push(whole);
-      return "\\u0000" + (spans.length - 1) + "\\u0000";
-    });
+    var masked = richMaskCodeSpans(line, spans);
     masked = masked.replace(/\\[\\^([^\\]\\s]{1,50})\\]/g,
       function (whole, id, offset, wholeLine) {
         if (offset > 0 && wholeLine[offset - 1] === "\\\\") {
