@@ -891,7 +891,9 @@ if(cap.length>2000||(cap.length===2000&&m.caption_truncated===true))
 d.caption_truncated=true;
 if(m.voice===true&&d.kind==="audio")d.voice=true;return d;}
 function cleanMediaList(raw){if(!Array.isArray(raw))return[];var out=[],seen={};
-raw.slice(0,10).forEach(function(m){var d=cleanMedia(m);
+/* Clean before cap: junk or duplicate rows must
+ * never evict the honest attachment. */
+raw.forEach(function(m){if(out.length>=10)return;var d=cleanMedia(m);
 if(d&&!seen[d.id]){seen[d.id]=true;out.push(d);}});return out;}
 /* reply-quote:start — pure quote logic, node-tested by extraction.
  * A quote snapshot is {id,role,text} resolved by the server from
@@ -10850,8 +10852,11 @@ function queuedEntryText(label) {
  * words. Descriptors only — payload bytes never ride. */
 function cleanSendingFiles(raw) {
   var out = [];
-  (Array.isArray(raw) ? raw.slice(0, 10) : [])
+  /* Clean before cap: junk rows must never fill
+   * the ten and evict the honest lost file. */
+  (Array.isArray(raw) ? raw : [])
     .forEach(function (m) {
+      if (out.length >= 10) return;
       if (!m || typeof m !== "object") return;
       out.push({
         name: String(m.name || "file").slice(0, 200),
@@ -11597,9 +11602,8 @@ function undeliveredMetadata(entry, device) {
       typeof entry.client_id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(entry.client_id))
     return null;
-  var atts = (Array.isArray(entry.attachments) &&
-      entry.attachments.length) ? entry.attachments
-    : (entry.media ? [entry.media] : []);
+  var atts = Array.isArray(entry.attachments)
+    ? entry.attachments : [];
   var meta = { client_id: entry.client_id,
     text: entry.text.slice(0, UNDELIVERED_SYNC_MAX_TEXT),
     truncated: entry.text.length > UNDELIVERED_SYNC_MAX_TEXT,
@@ -11610,11 +11614,26 @@ function undeliveredMetadata(entry, device) {
   if (meta.reply &&
       /^[A-Za-z0-9_-]{1,128}$/.test(entry.quote.id))
     meta.quote_id = entry.quote.id;
-  var desc = atts.slice(0, 10).map(function (m) {
-    return { name: String((m && m.name) || "file").slice(0, 200),
-      mime: String((m && m.mime) || "").slice(0, 100),
-      voice: !!(m && m.voice === true) };
-  });
+  /* Clean before cap: junk rows must never sync
+   * as fake "file" descriptors or evict the
+   * honest one; a junk list never suppresses
+   * the honest media / lost-files fallback. */
+  var desc = [];
+  function collectDesc(rows) {
+    (Array.isArray(rows) ? rows : [])
+      .forEach(function (m) {
+        if (desc.length >= 10) return;
+        if (!m || typeof m !== "object") return;
+        desc.push({
+          name: String(m.name || "file").slice(0, 200),
+          mime: String(m.mime || "").slice(0, 100),
+          voice: m.voice === true });
+      });
+  }
+  collectDesc(atts);
+  if (!desc.length && entry.media) {
+    collectDesc([entry.media]);
+  }
   if (!desc.length &&
       typeof cleanSendingFiles === "function") {
     desc = cleanSendingFiles(entry.lost_files);
@@ -15216,11 +15235,20 @@ function buildLinksPanel(entries, floor, query, tz,
     var entryId = (typeof e.id === "string" &&
       /^[A-Za-z0-9_-]{1,128}$/.test(e.id)) ? e.id : "";
     var words = [typeof e.text === "string" ? e.text : ""];
-    (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
+    /* Clean before cap: junk or duplicate rows
+     * must never evict the honest caption. */
+    var capSeen = Object.create(null), capCount = 0;
+    (Array.isArray(e.attachments) ? e.attachments
       : []).forEach(function (a) {
-        if (a && typeof a.caption === "string") {
-          words.push(a.caption);
+        if (capCount >= 10) return;
+        if (!a || typeof a.caption !== "string") return;
+        if (typeof a.id === "string" &&
+            /^[A-Za-z0-9_-]{1,128}$/.test(a.id)) {
+          if (capSeen[a.id]) return;
+          capSeen[a.id] = true;
         }
+        capCount += 1;
+        words.push(a.caption);
       });
     if (e.media && typeof e.media.caption === "string") {
       words.push(e.media.caption);
@@ -15546,11 +15574,20 @@ function buildCodePanel(entries, floor, query, tz,
     var entryId = (typeof e.id === "string" &&
       /^[A-Za-z0-9_-]{1,128}$/.test(e.id)) ? e.id : "";
     var words = [typeof e.text === "string" ? e.text : ""];
-    (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
+    /* Clean before cap: junk or duplicate rows
+     * must never evict the honest caption. */
+    var capSeen = Object.create(null), capCount = 0;
+    (Array.isArray(e.attachments) ? e.attachments
       : []).forEach(function (a) {
-        if (a && typeof a.caption === "string") {
-          words.push(a.caption);
+        if (capCount >= 10) return;
+        if (!a || typeof a.caption !== "string") return;
+        if (typeof a.id === "string" &&
+            /^[A-Za-z0-9_-]{1,128}$/.test(a.id)) {
+          if (capSeen[a.id]) return;
+          capSeen[a.id] = true;
         }
+        capCount += 1;
+        words.push(a.caption);
       });
     if (e.media && typeof e.media.caption === "string") {
       words.push(e.media.caption);
@@ -19363,11 +19400,17 @@ function panelCacheLiveIds(entries,floor){
     var seq=(typeof e.seq==="number"&&e.seq>0&&isFinite(e.seq)&&
       e.seq<=9007199254740991)?Math.floor(e.seq):0;
     if(seq&&fl&&seq<=fl)return;
-    var found=[];
-    (Array.isArray(e.attachments)?e.attachments.slice(0,10):[])
+    var found=[],seenIds={};
+    /* Clean before cap: junk, bad-id or duplicate
+     * rows must never evict the honest id and get
+     * its cached panel pruned. */
+    (Array.isArray(e.attachments)?e.attachments:[])
       .forEach(function(m){
+        if(found.length>=10)return;
         if(m&&typeof m.id==="string"&&
-           /^[A-Za-z0-9_-]{1,128}$/.test(m.id))found.push(m.id);});
+           /^[A-Za-z0-9_-]{1,128}$/.test(m.id)&&
+           !seenIds[m.id]){seenIds[m.id]=true;
+           found.push(m.id);}});
     if(!found.length&&e.media&&typeof e.media.id==="string"&&
        /^[A-Za-z0-9_-]{1,128}$/.test(e.media.id))
       found.push(e.media.id);
