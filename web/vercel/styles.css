@@ -266,6 +266,7 @@ legend { font-size: 14px; color: var(--muted); padding: 0 6px; }
 .chat-row.user { align-items: flex-end; }
 .chat-who { font-size: 0.75em; color: var(--faint); }
 .chat-bubble {
+  touch-action: pan-y;
   max-width: 85%;
   padding: 10px 14px;
   border-radius: 12px;

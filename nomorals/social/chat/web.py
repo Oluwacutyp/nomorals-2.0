@@ -479,7 +479,7 @@ textarea,input,select{background:var(--panel);color:var(--text);border:1px solid
 button{background:var(--panel2);color:var(--text);border:1px solid var(--line)}
 main{max-width:820px;margin:0 auto;padding:max(20px,env(safe-area-inset-top,0px)) max(20px,env(safe-area-inset-right,0px)) max(20px,env(safe-area-inset-bottom,0px)) max(20px,env(safe-area-inset-left,0px))}
 #log{display:flex;flex-direction:column;gap:10px;min-height:50vh}
-.row{max-width:85%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;word-break:break-word}
+.row{touch-action:pan-y;max-width:85%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;word-break:break-word}
 .you{align-self:flex-end;background:var(--you)}.devon{align-self:flex-start;background:var(--panel)}
 form{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;align-items:center}#preview{flex:1 1 100%;border:1px dashed var(--line);border-radius:10px;padding:8px 12px}#preview[hidden]{display:none}#previewlabel{opacity:.75;font-size:.85em;margin-bottom:4px}#previewbtn[aria-pressed="true"]{outline:2px solid var(--accent,#6ea8fe)}textarea{flex:1;min-height:48px;border-radius:10px;padding:10px}
 #attachname{color:var(--muted);font-size:.9em}form.dragover{outline:2px dashed var(--accent);outline-offset:4px;border-radius:10px}label.voice{color:var(--muted);font-size:.9em}
@@ -3208,6 +3208,26 @@ function previewPlan(text, on) {
   return { show: true, text: text };
 }
 /* composer-preview:end */
+/* swipe-reply:start — pure swipe-to-reply logic,
+ * node-tested by extraction, identical in both
+ * UIs. Replying meant hunting the small Reply
+ * button; no touch gesture existed. A rightward
+ * touch/pen swipe drags the bubble (capped) and
+ * commits past the threshold; mouse drags (text
+ * selection), vertical scrolls, leftward swipes
+ * and junk never move or commit. */
+function swipeReplyPlan(dx, dy, pointerType) {
+  if ((pointerType !== "touch" &&
+       pointerType !== "pen") ||
+      typeof dx !== "number" ||
+      typeof dy !== "number" ||
+      !isFinite(dx) || !isFinite(dy) || dx <= 0 ||
+      Math.abs(dy) > Math.max(24, dx * 0.6))
+    return { offset: 0, commit: false };
+  return { offset: Math.min(dx, 72),
+    commit: dx >= 56 };
+}
+/* swipe-reply:end */
 /* inlinevideo:start - pure inline-video logic,
  * node-tested by extraction, identical in both
  * UIs. No video player carried playsinline, so on
@@ -17141,6 +17161,28 @@ function replyButton(e){if(!canReply(e))return null;
 var b=document.createElement("button");b.type="button";
 b.className="reply";b.textContent="Reply";
 b.onclick=function(){setReply(e);};return b;}
+function attachSwipeReply(node,entry){
+if(!node||!canReply(entry))return;
+var start=null;
+node.addEventListener("pointerdown",function(ev){
+if(ev.pointerType!=="touch"&&ev.pointerType!=="pen")return;
+if(ev.target&&ev.target.closest&&ev.target.closest(
+"button,a,input,textarea,select,audio,video"))return;
+start={x:ev.clientX,y:ev.clientY,id:ev.pointerId};});
+node.addEventListener("pointermove",function(ev){
+if(!start||ev.pointerId!==start.id)return;
+var plan=swipeReplyPlan(ev.clientX-start.x,
+ev.clientY-start.y,ev.pointerType);
+node.style.transform=plan.offset?
+"translateX("+plan.offset+"px)":"";});
+function endSwipe(ev){
+if(!start||ev.pointerId!==start.id)return;
+var plan=swipeReplyPlan(ev.clientX-start.x,
+ev.clientY-start.y,ev.pointerType);
+start=null;node.style.transform="";
+if(ev.type==="pointerup"&&plan.commit)setReply(entry);}
+node.addEventListener("pointerup",endSwipe);
+node.addEventListener("pointercancel",endSwipe);}
 function applyLocalUpdate(raw){var e=cleanEntry(raw);if(!e||!e.id)return;
 transcript=applyTranscriptUpdate(transcript,e).slice(-100);
 saveTranscript();renderAll();}
@@ -18098,6 +18140,7 @@ em.className="editedmark";em.textContent="(edited)";
 d.appendChild(em);}
 d.appendChild(stampNode(e));
 var rb=replyButton(e);if(rb)d.appendChild(rb);
+attachSwipeReply(d,e);
 d.appendChild(copyButton(e));
 var shareBtn=shareButton(e);if(shareBtn)d.appendChild(shareBtn);
 var linkBtn=copyLinkButton(e);if(linkBtn)d.appendChild(linkBtn);
@@ -19069,6 +19112,7 @@ d.appendChild(status);
 d.appendChild(stampNode(entry||{ts:ts,
 undelivered:!!undelivered}));
 if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);
+attachSwipeReply(d,entry);
 d.appendChild(copyButton(entry));
 var mediaShareBtn=shareButton(entry);
 if(mediaShareBtn)d.appendChild(mediaShareBtn);

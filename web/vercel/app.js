@@ -2908,6 +2908,26 @@ function previewPlan(text, on) {
   return { show: true, text: text };
 }
 /* composer-preview:end */
+/* swipe-reply:start — pure swipe-to-reply logic,
+ * node-tested by extraction, identical in both
+ * UIs. Replying meant hunting the small Reply
+ * button; no touch gesture existed. A rightward
+ * touch/pen swipe drags the bubble (capped) and
+ * commits past the threshold; mouse drags (text
+ * selection), vertical scrolls, leftward swipes
+ * and junk never move or commit. */
+function swipeReplyPlan(dx, dy, pointerType) {
+  if ((pointerType !== "touch" &&
+       pointerType !== "pen") ||
+      typeof dx !== "number" ||
+      typeof dy !== "number" ||
+      !isFinite(dx) || !isFinite(dy) || dx <= 0 ||
+      Math.abs(dy) > Math.max(24, dx * 0.6))
+    return { offset: 0, commit: false };
+  return { offset: Math.min(dx, 72),
+    commit: dx >= 56 };
+}
+/* swipe-reply:end */
 /* inlinevideo:start - pure inline-video logic,
  * node-tested by extraction, identical in both
  * UIs. No video player carried playsinline, so on
@@ -16992,6 +17012,43 @@ function modalReturnPlan(hasOpener, focusWhere) {
     btn.addEventListener("click", function () { setReply(entry); });
     return btn;
   }
+  /* Swipe right on a message to reply, like every phone
+   * chat app. touch-action: pan-y keeps vertical scroll
+   * native (the browser cancels the gesture); controls
+   * inside the bubble keep their own taps; mouse drags
+   * stay text selection. */
+  function attachSwipeReply(node, entry) {
+    if (!node || !canReply(entry)) return;
+    var start = null;
+    node.addEventListener("pointerdown", function (ev) {
+      if (ev.pointerType !== "touch" &&
+          ev.pointerType !== "pen") return;
+      if (ev.target && ev.target.closest &&
+          ev.target.closest(
+            "button, a, input, textarea, select, " +
+            "audio, video")) return;
+      start = { x: ev.clientX, y: ev.clientY,
+        id: ev.pointerId };
+    });
+    node.addEventListener("pointermove", function (ev) {
+      if (!start || ev.pointerId !== start.id) return;
+      var plan = swipeReplyPlan(ev.clientX - start.x,
+        ev.clientY - start.y, ev.pointerType);
+      node.style.transform = plan.offset ?
+        "translateX(" + plan.offset + "px)" : "";
+    });
+    function endSwipe(ev) {
+      if (!start || ev.pointerId !== start.id) return;
+      var plan = swipeReplyPlan(ev.clientX - start.x,
+        ev.clientY - start.y, ev.pointerType);
+      start = null;
+      node.style.transform = "";
+      if (ev.type === "pointerup" && plan.commit)
+        setReply(entry);
+    }
+    node.addEventListener("pointerup", endSwipe);
+    node.addEventListener("pointercancel", endSwipe);
+  }
   function applyLocalUpdate(raw) {
     var e = cleanChatEntry(raw);
     if (!e || !e.id) return;
@@ -18879,6 +18936,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
     if (opts && opts.deleted) row.classList.add("chat-deleted");
     var rb = opts && replyButton(opts.entry || opts);
     if (rb) bubble.appendChild(rb);
+    attachSwipeReply(bubble, opts && (opts.entry || opts));
     var actionEntry = (opts && opts.entry) ||
       { text: text, role: role === "user" ? "you" : "devon",
         deleted: !!(opts && opts.deleted) };
@@ -19638,6 +19696,7 @@ function panelCacheLive(id,entries,floor){
     bubble.appendChild(stampNode(mediaLike));
     var rb = opts && replyButton(opts.entry || opts);
     if (rb) bubble.appendChild(rb);
+    attachSwipeReply(bubble, opts && (opts.entry || opts));
     if (opts && opts.entry) {
       bubble.appendChild(copyButton(opts.entry));
       var mediaShareBtn = shareButton(opts.entry);
