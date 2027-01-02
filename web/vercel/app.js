@@ -882,8 +882,7 @@ function pollHealthPlan(streak, status, online) {
       if (raw) {
         var saved = JSON.parse(raw);
         if (Array.isArray(saved.transcript)) {
-          chatTranscript = saved.transcript.map(cleanChatEntry)
-            .filter(Boolean).slice(-100);
+          chatTranscript = dedupeTranscriptEntries(saved.transcript.map(cleanChatEntry).filter(Boolean)).slice(-100);
         }
         /* saved.sessionId (pre per-tab builds) is deliberately not
          * reused: it was shared across tabs via localStorage, which
@@ -918,7 +917,7 @@ function pollHealthPlan(streak, status, online) {
   function saveChatState() {
     try {
       localStorage.setItem(CHAT_LS_KEY, JSON.stringify({
-        transcript: chatTranscript.slice(-100),
+        transcript: dedupeTranscriptEntries(chatTranscript).slice(-100),
       }));
     } catch (e) { /* ignore */ }
   }
@@ -1806,15 +1805,53 @@ function canDeleteEntry(entry) { return canEditEntry(entry); }
 function deletedEntryText() {
   return "This message was deleted.";
 }
+function dedupeTranscriptEntries(entries) {
+  /* Duplicate entry ids collapse to one row:
+   * higher seq wins, then deleted over edited
+   * over plain (a stale copy never resurrects
+   * deleted or edited-out words), later copy
+   * wins ties. No-id local rows never merge.
+   * First position is kept. */
+  if (!Array.isArray(entries)) return entries;
+  var out = [], at = Object.create(null);
+  function rank(e) {
+    return e.deleted === true ? 2
+      : e.edited === true ? 1 : 0;
+  }
+  entries.forEach(function (e) {
+    if (!e || typeof e.id !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(e.id)) {
+      out.push(e); return;
+    }
+    if (at[e.id] === undefined) {
+      at[e.id] = out.length; out.push(e); return;
+    }
+    var kept = out[at[e.id]];
+    var seqNew = typeof e.seq === "number" &&
+      isFinite(e.seq) ? e.seq : 0;
+    var seqKept = typeof kept.seq === "number" &&
+      isFinite(kept.seq) ? kept.seq : 0;
+    if (seqNew > seqKept ||
+        (seqNew === seqKept &&
+         rank(e) >= rank(kept)))
+      out[at[e.id]] = e;
+  });
+  return out;
+}
 function applyTranscriptUpdate(entries, update) {
   if (!Array.isArray(entries) || !update ||
       typeof update.id !== "string") return entries;
   var found = false;
-  var out = entries.map(function (e) {
-    if (e && e.id === update.id) { found = true; return update; }
-    return e;
+  var out = [];
+  entries.forEach(function (e) {
+    if (e && e.id === update.id) {
+      if (!found) { found = true; out.push(update); }
+      return;
+    }
+    out.push(e);
   });
   if (!found) out.push(update);
+  out = dedupeTranscriptEntries(out);
   out.sort(function (a, b) {
     return ((a && a.seq) || 1e15) - ((b && b.seq) || 1e15);
   });
@@ -21447,7 +21484,7 @@ function panelCacheLive(id,entries,floor){
       chatTranscript.sort(function (a, b) {
         return (a.seq || 1e15) - (b.seq || 1e15);
       });
-      chatTranscript = chatTranscript.slice(-100);
+      chatTranscript = dedupeTranscriptEntries(chatTranscript).slice(-100);
       saveChatState();
       renderChatAll();
     }
