@@ -180,7 +180,7 @@ console.log(JSON.stringify(out));
         for source in (JS, CONSOLE):
             self.assertIn("function resolveRichRefs", source)
             self.assertIn("richBlockHtml(text)", source)
-            self.assertIn("s = resolveRichRefs(s)", source)
+            self.assertIn("s = resolveRichRefs(", source)
 
 
 if __name__ == "__main__":

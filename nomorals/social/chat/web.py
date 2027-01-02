@@ -2237,6 +2237,8 @@ function readAloudSpeechText(raw) {
     ? maskCodeFences(text, " Code block skipped. ")
     : text.replace(/```[\\s\\S]*?(```|$)/g,
         " Code block skipped. ");
+  text = typeof richStripHtmlComments === "function"
+    ? richStripHtmlComments(text) : text;
   text = text.replace(
     /<(script|style)\\b[^<>]*>[\\s\\S]*?<\\/\\1\\s*>/gi,
     " ");
@@ -16081,7 +16083,9 @@ function extractEntryLinks(text) {
   s = s.replace(
     /<(script|style|pre)\\b[^<>]*>[\\s\\S]*?<\\/\\1\\s*>/gi,
     " ");
-  s = resolveRichRefs(s);
+  s = resolveRichRefs(
+    typeof richStripHtmlComments === "function"
+      ? richStripHtmlComments(s) : s);
   /* Nothing inside a spoiler lists: the panel must
    * not reveal a destination or label the reader
    * has not chosen to uncover. */
@@ -16633,7 +16637,11 @@ function maskCodeFences(text, replacement) {
   return out.join("\\n");
 }
 function parseCodeSegments(text) {
-  var s = String(text === undefined || text === null ? "" : text);
+  var s = typeof richStripHtmlComments === "function"
+    ? richStripHtmlComments(String(
+        text === undefined || text === null
+          ? "" : text))
+    : String(text === undefined || text === null ? "" : text);
   var lines = s.split("\\n"), out = [], buf = [];
   function flushText() {
     if (buf.length) {
@@ -17307,6 +17315,97 @@ function richCodeSpanAt(s, i) {
   }
   return null;
 }
+/* An HTML comment is words the sender marked not
+ * to show: it drops in render, the links panel and
+ * the code panel alike, so a destination or a fence
+ * inside one never surfaces. A comment inside a
+ * code span or a fence is code and stays exactly
+ * as sent; escaped and unclosed forms stay literal
+ * rather than swallowing the rest of the reply. */
+function richStripHtmlComments(text) {
+  var s = String(
+    text === undefined || text === null ? "" : text);
+  if (s.indexOf("<!--") === -1) return s;
+  var out = "", i = 0;
+  function fenceAt(pos) {
+    if (pos > 0 && s.charAt(pos - 1) !== "\\n") {
+      return null;
+    }
+    var m = s.slice(pos).match(
+      /^([ \\t]{0,3}(?:>[ \\t]?)*)[ \\t]{0,3}(`{3,}|~{3,})([^\\n]*)/);
+    if (!m) return null;
+    if (m[2].charAt(0) === "`" &&
+        m[3].indexOf("`") !== -1) return null;
+    return { mark: m[2].charAt(0),
+      run: m[2].length,
+      depth: (m[1].match(/>/g) || []).length,
+      length: m[0].length };
+  }
+  while (i < s.length) {
+    var fence = fenceAt(i);
+    if (fence) {
+      var end = i + fence.length;
+      while (end < s.length) {
+        var nl = s.indexOf("\\n", end);
+        var lineEnd = nl === -1 ? s.length : nl;
+        var line = s.slice(end, lineEnd);
+        end = nl === -1 ? s.length : nl + 1;
+        var cm = line.match(
+          /^([ \\t]{0,3}(?:>[ \\t]?)*)[ \\t]{0,3}(`{3,}|~{3,})[ \\t]*$/);
+        if (cm && cm[2].charAt(0) === fence.mark &&
+            cm[2].length >= fence.run &&
+            (cm[1].match(/>/g) || []).length ===
+              fence.depth) break;
+        if (nl === -1) break;
+      }
+      out += s.slice(i, end);
+      i = end; continue;
+    }
+    if (s.charAt(i) === "`") {
+      var run = 0;
+      while (s.charAt(i + run) === "`") run++;
+      var j = i + run, closed = -1;
+      while (j < s.length && s.charAt(j) !== "\\n") {
+        if (s.charAt(j) === "`") {
+          var r2 = 0;
+          while (s.charAt(j + r2) === "`") r2++;
+          if (r2 === run) { closed = j + r2; break; }
+          j += r2; continue;
+        }
+        j++;
+      }
+      var take = closed === -1 ? i + run : closed;
+      out += s.slice(i, take);
+      i = take; continue;
+    }
+    if (s.slice(i, i + 5).toLowerCase() === "<code" &&
+        /[\\s>]/.test(s.charAt(i + 5))) {
+      var codeClose = s.toLowerCase()
+        .indexOf("</code>", i + 5);
+      if (codeClose !== -1) {
+        out += s.slice(i, codeClose + 7);
+        i = codeClose + 7; continue;
+      }
+    }
+    if (s.slice(i, i + 4) === "<!--" &&
+        s.charAt(i - 1) !== "\\\\") {
+      if (s.slice(i, i + 5) === "<!-->") {
+        i += 5; continue;
+      }
+      if (s.slice(i, i + 6) === "<!--->") {
+        i += 6; continue;
+      }
+      var close = s.indexOf("-->", i + 4);
+      if (close === -1) {
+        out += s.slice(i);
+        break;
+      }
+      i = close + 3; continue;
+    }
+    out += s.charAt(i); i++;
+  }
+  return out;
+}
 function richMaskCodeSpans(line, spans) {
   var out = "", i = 0;
   while (i < line.length) {
@@ -17974,7 +18073,8 @@ function richBareDomainAt(s, i) {
   return { text: dom, length: dom.length };
 }
 function richInlineTokens(text, allowLinks) {
-  var s = String(text === undefined || text === null ? "" : text);
+  var s = richStripHtmlComments(String(
+    text === undefined || text === null ? "" : text));
   var out = [], buf = "";
   function flush() {
     if (buf) {
@@ -19069,7 +19169,8 @@ function richBlockHtml(text) {
 }
 function parseRichBlocks(text, keepMarkers) {
   var fn = extractRichFootnotes(resolveRichRefs(
-    richBlockHtml(text)), keepMarkers);
+    richBlockHtml(richStripHtmlComments(text))),
+    keepMarkers);
   var s = fn.text;
   var lines = s.split("\\n"), out = [], i = 0;
   function isBlockStart(line) {
