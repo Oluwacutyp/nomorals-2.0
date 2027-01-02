@@ -28482,6 +28482,34 @@ class WebAdapter(ChatAdapter):
                         "epoch": self._transcript_epoch}
             known = {e["id"] for e in self._transcript}
             by_id = {e["id"]: e for e in self._transcript}
+            # Ids still referenced by mark records or by
+            # pending/delivered quote copies are reserved:
+            # their target aged out (a retained target is a
+            # duplicate above), and those copies rebuild by
+            # id, so an imported entry under the same id
+            # would sell its words as the marked/quoted
+            # original. An unreferenced aged-out id still
+            # imports as legacy restore.
+            reserved = {
+                str(r.get("id") or "")
+                for r in (self._pins + self._saved
+                          + self._reactions
+                          + self._reminders)}
+            for item in self._scheduled:
+                quote = item.get("quote")
+                if isinstance(quote, dict):
+                    reserved.add(str(quote.get("id") or ""))
+            held = self._composer_draft.get("draft")
+            if isinstance(held, dict) and isinstance(
+                    held.get("quote"), dict):
+                reserved.add(
+                    str(held["quote"].get("id") or ""))
+            for rec in self._delivered:
+                reserved.add(str(rec.get("entry_id") or ""))
+                quote = rec.get("quote")
+                if isinstance(quote, dict):
+                    reserved.add(str(quote.get("id") or ""))
+            reserved.discard("")
             for raw_entry in raw_entries:
                 entry = _clean_transcript_entry(raw_entry)
                 if entry is None or not entry.get("id"):
@@ -28492,7 +28520,7 @@ class WebAdapter(ChatAdapter):
                     continue
                 future = re.fullmatch(
                     r"t-(\d+)", entry["id"])
-                if entry["id"] in {
+                if entry["id"] in reserved or entry["id"] in {
                         r.get("reminder_id")
                         for r in self._reminders} or (
                         future is not None
@@ -28503,8 +28531,11 @@ class WebAdapter(ChatAdapter):
                     # Reserved server namespace: a future
                     # t-<seq> (past the seq this import
                     # itself assigns) or a pending reminder
-                    # id will be generated later; importing
-                    # it now squats the real entry's id.
+                    # id will be generated later, and a
+                    # referenced aged-out id (above) already
+                    # belongs to a mark/quote record;
+                    # importing it now squats the real
+                    # entry's id.
                     skipped += 1
                     continue
                 if "quote" in entry:
