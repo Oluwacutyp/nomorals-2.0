@@ -8858,14 +8858,14 @@ function cleanPin(raw) {
 function cleanPins(raw) {
   if (!Array.isArray(raw)) return [];
   var out = [], seen = Object.create(null);
-  raw.slice(0, 20).forEach(function (item) {
+  raw.forEach(function (item) {
     var pin = cleanPin(item);
     if (pin && !seen[pin.id]) {
       seen[pin.id] = true;
       out.push(pin);
     }
   });
-  return out;
+  return out.slice(0, 20);
 }
 function pinLabel(pin, presenceRaw) {
   var p = cleanPin(pin);
@@ -9097,14 +9097,14 @@ function cleanSavedItem(raw) {
 function cleanSaved(raw) {
   if (!Array.isArray(raw)) return [];
   var out = [], seen = Object.create(null);
-  raw.slice(0, 200).forEach(function (item) {
+  raw.forEach(function (item) {
     var saved = cleanSavedItem(item);
     if (saved && !seen[saved.id]) {
       seen[saved.id] = true;
       out.push(saved);
     }
   });
-  return out;
+  return out.slice(0, 200);
 }
 function savedLabel(item, presenceRaw) {
   var p = cleanSavedItem(item);
@@ -9339,13 +9339,14 @@ function cleanReminderItem(raw) {
 function cleanReminders(raw) {
   if (!Array.isArray(raw)) return [];
   var out = [], seen = Object.create(null);
-  raw.slice(0, 50).forEach(function (item) {
+  raw.forEach(function (item) {
     var reminder = cleanReminderItem(item);
     if (reminder && !seen[reminder.reminder_id]) {
       seen[reminder.reminder_id] = true;
       out.push(reminder);
     }
   });
+  out = out.slice(0, 50);
   out.sort(function (a, b) {
     return a.remind_at - b.remind_at;
   });
@@ -10523,11 +10524,11 @@ function cleanReaction(raw) {
 function cleanReactions(raw) {
   if (!Array.isArray(raw)) return [];
   var out = [], seen = Object.create(null);
-  raw.slice(0, 500).forEach(function (item) {
+  raw.forEach(function (item) {
     var r = cleanReaction(item);
     if (r && !seen[r.id]) { seen[r.id] = true; out.push(r); }
   });
-  return out;
+  return out.slice(0, 500);
 }
 function reactionFor(reactions, id) {
   var found = "";
