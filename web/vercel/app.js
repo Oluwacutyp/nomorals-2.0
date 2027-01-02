@@ -20433,6 +20433,129 @@ function pickRemoveConfirmText(item) {
   }
 
 
+  /* ── browser/pairing auto-refresh ─────────────────────────── */
+
+  /* Status auto-refreshes every 15s; Browser and Pairing
+   * only refreshed on route entry or manual Refresh, so
+   * pairing-code age, Telegram expiry, linked status and
+   * browser session age froze exactly while the user was
+   * waiting on them. The same cadence now refreshes the
+   * current one, guarded: a tick never wipes a typed
+   * Telegram code/password, never races a pairing action
+   * or an in-flight refresh, and never runs behind the
+   * settings modal or in a hidden tab. */
+/* viewrefresh:start — pure auto-refresh plan,
+ * node-tested by extraction. Browser/Pairing views
+ * exist only in this UI, so the block lives here. */
+var VIEW_REFRESH_VIEWS = ["browser", "pair"];
+var VIEW_FOCUS_ACTIONS = ["link", "copy", "copy-link",
+  "toggle", "start", "stop", "restart", "remove", "use"];
+function viewRefreshPlan(view, guard) {
+  if (VIEW_REFRESH_VIEWS.indexOf(view) < 0 ||
+      !guard || typeof guard !== "object")
+    return {refresh: "", reason: "view"};
+  var fields = ["hidden", "settingsOpen", "dirtyInput",
+    "actionBusy", "refreshBusy"];
+  for (var i = 0; i < fields.length; i++) {
+    if (typeof guard[fields[i]] !== "boolean")
+      return {refresh: "", reason: "guard"};
+  }
+  if (guard.hidden)
+    return {refresh: "", reason: "hidden"};
+  if (guard.settingsOpen)
+    return {refresh: "", reason: "settings"};
+  if (view === "pair" && guard.dirtyInput)
+    return {refresh: "", reason: "input"};
+  if (guard.actionBusy)
+    return {refresh: "", reason: "action"};
+  if (guard.refreshBusy)
+    return {refresh: "", reason: "refresh"};
+  return {refresh: view, reason: ""};
+}
+function viewFocusKey(view, action, id) {
+  if (VIEW_REFRESH_VIEWS.indexOf(view) < 0 ||
+      VIEW_FOCUS_ACTIONS.indexOf(action) < 0)
+    return "";
+  if (typeof id !== "string" || !id ||
+      id.length > 300 || id.indexOf("|") >= 0)
+    return "";
+  return view + "|" + action + "|" + id;
+}
+function viewFocusPlan(savedKey, view, keys) {
+  if (typeof savedKey !== "string" ||
+      !Array.isArray(keys)) return null;
+  var parts = savedKey.split("|");
+  if (parts.length !== 3 || parts[0] !== view)
+    return null;
+  if (viewFocusKey(parts[0], parts[1], parts[2]) !==
+      savedKey) return null;
+  return keys.indexOf(savedKey) >= 0 ? savedKey : null;
+}
+/* viewrefresh:end */
+  var viewRefreshTimer = null;
+  var viewRefreshBusy = false;
+  var viewRefreshGen = 0;
+  var pairActionBusy = 0;
+  var viewFocusStashKey = "";
+  function viewFocusTag(elm, view, action, id) {
+    var key = viewFocusKey(view, action, id);
+    if (key && elm && elm.setAttribute)
+      elm.setAttribute("data-view-focus", key);
+  }
+  function viewFocusStash(container) {
+    viewFocusStashKey = "";
+    var a = document.activeElement;
+    if (!a || !a.getAttribute || !container ||
+        (container.contains && !container.contains(a)))
+      return;
+    viewFocusStashKey =
+      a.getAttribute("data-view-focus") || "";
+  }
+  function viewFocusRestore(view, container) {
+    var saved = viewFocusStashKey;
+    viewFocusStashKey = "";
+    if (!saved || !container ||
+        !container.querySelectorAll) return;
+    var els = container.querySelectorAll(
+      "[data-view-focus]");
+    var keys = [];
+    Array.prototype.forEach.call(els, function (elm) {
+      keys.push(elm.getAttribute("data-view-focus"));
+    });
+    var plan = viewFocusPlan(saved, view, keys);
+    if (!plan) return;
+    Array.prototype.forEach.call(els, function (elm) {
+      if (elm.getAttribute("data-view-focus") !== plan ||
+          !elm.focus) return;
+      try { elm.focus({preventScroll: true}); }
+      catch (e) { elm.focus(); }
+    });
+  }
+  function viewRefreshGuard() {
+    var dirty = false;
+    var forms = document.querySelectorAll(
+      "#pair-accounts .tg-form input");
+    Array.prototype.forEach.call(forms, function (inp) {
+      if (inp.value || document.activeElement === inp)
+        dirty = true;
+    });
+    var modal = $("settings-modal");
+    return {hidden: !!document.hidden,
+      settingsOpen: !!(modal && !modal.hidden),
+      dirtyInput: dirty,
+      actionBusy: pairActionBusy > 0,
+      refreshBusy: !!viewRefreshBusy};
+  }
+  function scheduleViewRefresh() {
+    clearInterval(viewRefreshTimer);
+    viewRefreshTimer = setInterval(function () {
+      var plan = viewRefreshPlan(currentView,
+        viewRefreshGuard());
+      if (plan.refresh === "browser") refreshBrowser();
+      else if (plan.refresh === "pair") refreshPair();
+    }, 15000);
+  }
+
   /* ── browser card ─────────────────────────────────────────── */
 
   /* Only http(s) session URLs become links; anything else the
@@ -20445,14 +20568,19 @@ function pickRemoveConfirmText(item) {
 
   function refreshBrowser() {
     var cards = $("browser-cards");
-    cards.innerHTML = "";
+    var gen = ++viewRefreshGen;
+    viewRefreshBusy = true;
+    viewFocusStash(cards);
+    if (!cards.children.length) cards.innerHTML = "";
     var note = function (text, tone) {
       var c = el("div", "status-card" + (tone ? " " + tone : ""));
       c.appendChild(el("p", "", text));
       cards.appendChild(c);
     };
-    note("Asking Devon's API for live browser sessions…");
+    if (!cards.children.length)
+      note("Asking Devon's API for live browser sessions…");
     return api("/browser/sessions").then(function (r) {
+      if (gen !== viewRefreshGen) return;
       cards.innerHTML = "";
       var sessions = (r && r.sessions) || [];
       var linkedAt = browserDeepLinkMatch(
@@ -20480,6 +20608,9 @@ function pickRemoveConfirmText(item) {
         if (url) {
           var a = el("a", "", url);
           a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
+          viewFocusTag(a, "browser", "link",
+            browserDeepLinkKey(sess) ||
+            String(sess.session || sessAt));
           var row = el("p", ""); row.appendChild(a); c.appendChild(row);
         } else if (sess.url) {
           c.appendChild(el("p", "", String(sess.url)));
@@ -20491,6 +20622,8 @@ function pickRemoveConfirmText(item) {
           var linkBtn = el("button",
             "btn btn-small", "Copy browser link");
           linkBtn.type = "button";
+          viewFocusTag(linkBtn, "browser", "copy-link",
+            linkKey);
           linkBtn.title = "Copies a link that " +
             "reopens Browser on this session card. " +
             "It carries only the session name — " +
@@ -20529,11 +20662,15 @@ function pickRemoveConfirmText(item) {
           c.focus();
         }
       });
+      viewFocusRestore("browser", cards);
     }).catch(function (err) {
+      if (gen !== viewRefreshGen) return;
       cards.innerHTML = "";
       note("Could not list browser sessions: " + err.message +
         (err.status === 403
           ? " (this card needs the owner token — check Settings.)" : ""), "err");
+    }).finally(function () {
+      if (gen === viewRefreshGen) viewRefreshBusy = false;
     });
   }
 
@@ -20543,6 +20680,8 @@ function pickRemoveConfirmText(item) {
 
   function pairAction(action, fields) {
     var body = Object.assign({ action: action }, fields || {});
+    pairActionBusy++;
+    viewRefreshGen++;
     return api("/pair/action", { method: "POST", body: body }).then(function (resp) {
       resp = resp || {};
       if (resp.state) {
@@ -20558,7 +20697,7 @@ function pickRemoveConfirmText(item) {
     }).catch(function (err) {
       toast("Pairing action failed: " + err.message, "err");
       throw err;
-    });
+    }).finally(function () { pairActionBusy--; });
   }
 
   function toggleLabel(name) {
@@ -20568,6 +20707,7 @@ function pickRemoveConfirmText(item) {
   function renderPair(state) {
     var countsEl = $("pair-counts");
     var listEl = $("pair-accounts");
+    viewFocusStash(listEl);
     countsEl.innerHTML = "";
     listEl.innerHTML = "";
     if (!state) return;
@@ -20599,6 +20739,7 @@ function pickRemoveConfirmText(item) {
     }
     if (!accounts.length) {
       listEl.appendChild(el("p", "panel-note", "No accounts yet — pair one below."));
+      viewFocusRestore("pair", listEl);
       return;
     }
     accounts.forEach(function (a, accountAt) {
@@ -20629,6 +20770,8 @@ function pickRemoveConfirmText(item) {
         codeBox.appendChild(age);
         var copyBtn = el("button", "btn btn-small", "Copy");
         copyBtn.type = "button";
+        viewFocusTag(copyBtn, "pair", "copy",
+          pairDeepLinkKey(a) || String(a.id));
         copyBtn.addEventListener("click", function () {
           var done = function () { toast("Pairing code copied.", "ok"); };
           if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -20705,6 +20848,9 @@ function pickRemoveConfirmText(item) {
           btn.type = "button";
           btn.setAttribute("role", "switch");
           btn.setAttribute("aria-checked", on ? "true" : "false");
+          viewFocusTag(btn, "pair", "toggle",
+            (pairDeepLinkKey(a) || String(a.id)) +
+            "~" + name);
           btn.title = "turn " + toggleLabel(name) + " " + (on ? "off" : "on");
           btn.addEventListener("click", function () {
             btn.disabled = true;
@@ -20720,6 +20866,8 @@ function pickRemoveConfirmText(item) {
       ["start", "stop", "restart", "remove", "use"].forEach(function (verb) {
         var btn = el("button", "btn btn-small", verb);
         btn.type = "button";
+        viewFocusTag(btn, "pair", verb,
+            pairDeepLinkKey(a) || String(a.id));
         if (verb === "remove") btn.classList.add("btn-danger");
         btn.addEventListener("click", function () {
           if (verb === "remove" &&
@@ -20737,6 +20885,8 @@ function pickRemoveConfirmText(item) {
         var linkBtn = el("button",
           "btn btn-small", "Copy pairing link");
         linkBtn.type = "button";
+        viewFocusTag(linkBtn, "pair", "copy-link",
+          linkKey);
         linkBtn.title = "Copies a link that " +
           "reopens Pairing on this account card. " +
           "It carries only the platform and label " +
@@ -20775,20 +20925,29 @@ function pickRemoveConfirmText(item) {
         card.focus();
       }
     });
+    viewFocusRestore("pair", listEl);
   }
 
   function refreshPair() {
     var listEl = $("pair-accounts");
-    listEl.innerHTML = "";
-    listEl.appendChild(el("p", "panel-note", "Loading pairing state…"));
-    api("/pair/state").then(function (state) {
+    var gen = ++viewRefreshGen;
+    viewRefreshBusy = true;
+    if (!pairState) {
+      listEl.innerHTML = "";
+      listEl.appendChild(el("p", "panel-note", "Loading pairing state…"));
+    }
+    return api("/pair/state").then(function (state) {
+      if (gen !== viewRefreshGen) return;
       pairState = state;
       renderPair(state);
     }).catch(function (err) {
+      if (gen !== viewRefreshGen) return;
       listEl.innerHTML = "";
       listEl.appendChild(el("p", "panel-note",
         "Could not read pairing state: " + err.message +
         (err.status === 403 ? " (pairing needs the owner token — check Settings.)" : "")));
+    }).finally(function () {
+      if (gen === viewRefreshGen) viewRefreshBusy = false;
     });
   }
 
@@ -24957,6 +25116,7 @@ function pickRemoveConfirmText(item) {
   syncTranscript();
   route();
   scheduleStatus();
+  scheduleViewRefresh();
   if (settings.apiBase || settings.mode === "proxy") {
     testConnection(false);
   } else {
