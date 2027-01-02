@@ -22999,6 +22999,18 @@ def _clean_preference_partial(
     return out or None
 
 
+# Persisted counters (transcript seq / epoch /
+# draft rev) increment by one per real event, so
+# a value near the JS safe-int ceiling is corrupt,
+# never honest: the next increment crossed the
+# ceiling, persisted an unsafe int, and reload
+# quarantined the whole transcript (seq/epoch)
+# or silently dropped the draft (rev). Heal any
+# counter past this ceiling at load; honest
+# counters never approach it.
+_PERSISTED_COUNTER_CEILING = 10 ** 15
+
+
 def _clean_read_seq(raw: Any) -> int | None:
     """A synced read seq, or None for unset
     / malformed persisted state. A whole
@@ -23145,6 +23157,8 @@ def _clean_composer_draft(
                 device, str) and \
                 _PLACE_DEVICE_RE.match(device) \
                 else ""
+            if rev > _PERSISTED_COUNTER_CEILING:
+                rev = 0
             draft = raw.get("draft")
             if draft is None:
                 out: dict[str, Any] = {
@@ -26772,7 +26786,8 @@ class WebAdapter(ChatAdapter):
                 continue
             entry_seq = _clean_persisted_seq(
                 raw_entry.get("seq"))
-            if not entry_seq:
+            if not entry_seq or entry_seq > \
+                    _PERSISTED_COUNTER_CEILING:
                 continue
             entry["seq"] = entry_seq
             entry["ts"] = _clean_persisted_ts(
@@ -26831,7 +26846,11 @@ class WebAdapter(ChatAdapter):
                     if isinstance(
                         raw_update.get("entry"), dict)
                     else None)
-                if not useq or not entry_seq:
+                if not useq or not entry_seq or \
+                        useq > \
+                        _PERSISTED_COUNTER_CEILING or \
+                        entry_seq > \
+                        _PERSISTED_COUNTER_CEILING:
                     continue
                 cleaned["seq"] = entry_seq
                 cleaned["ts"] = _clean_persisted_ts(
@@ -27052,8 +27071,20 @@ class WebAdapter(ChatAdapter):
         # updates/delivered rows drop, the read seq
         # clamps to the latest real seq; honest rows
         # (aged-out delivered included) stand.
+        raw_draft = parsed.get("composer_draft")
+        counter_healed = seq > \
+            _PERSISTED_COUNTER_CEILING or epoch > \
+            _PERSISTED_COUNTER_CEILING or (
+                isinstance(raw_draft, dict) and
+                isinstance(raw_draft.get("rev"), int)
+                and not isinstance(
+                    raw_draft.get("rev"), bool)
+                and raw_draft["rev"] >
+                _PERSISTED_COUNTER_CEILING)
         base_seq = max(
-            seq, entries[-1]["seq"] if entries else 0)
+            seq if seq <=
+            _PERSISTED_COUNTER_CEILING else 0,
+            entries[-1]["seq"] if entries else 0)
         # One row per seq across entries + updates: a
         # twin update (or one at an entry's seq) is
         # skipped forever past a page cut at that seq.
@@ -27067,7 +27098,8 @@ class WebAdapter(ChatAdapter):
                 continue
             used_seqs.add(useq)
             kept_updates.append(u)
-        seq_healed = entry_seq_healed or \
+        seq_healed = counter_healed or \
+            entry_seq_healed or \
             len(kept_updates) != len(updates)
         updates = kept_updates
         self._transcript_updates = updates
@@ -27115,7 +27147,9 @@ class WebAdapter(ChatAdapter):
             self._read_seq = base_seq
             seq_healed = True
         self._transcript_seq = base_seq
-        self._transcript_epoch = max(0, epoch)
+        self._transcript_epoch = epoch if \
+            epoch <= _PERSISTED_COUNTER_CEILING \
+            else 0
         draft_before = json.dumps(
             self._composer_draft, sort_keys=True)
         trimmed = self._trim_transcript_locked()
