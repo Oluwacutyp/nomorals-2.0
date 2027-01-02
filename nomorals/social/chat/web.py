@@ -21517,6 +21517,45 @@ function resolveRichRefs(text) {
   function norm(id) {
     return String(id).replace(/\\s+/g, " ").trim().toLowerCase();
   }
+  /* A mailto definition line that stays literal --
+   * junk destination (repeated/unknown header,
+   * bidi), duplicate id, or unused -- is machinery,
+   * not prose: its cc/to addresses must not mint
+   * as bare mails, nor its label shortcut-link,
+   * while the whole destination never links.
+   * Kept lines park every @ behind the escape
+   * sentinel, which render,
+   * panel and speech restore literal. */
+  var junkLine = Object.create(null),
+    mailLine = Object.create(null);
+  function markMailLines(junk) {
+    var dest = String(m[1] || m[2] || "").trim();
+    if (!/^[Mm][Aa][Ii][Ll][Tt][Oo]:/.test(dest))
+      return false;
+    function mark(idx) {
+      if (idx >= 0) {
+        if (junk) junkLine[idx] = true;
+        mailLine[idx] = true;
+      }
+    }
+    mark(i); mark(labelWrapIdx); mark(wrapIdx);
+    if (angleWrapTo >= 0) {
+      for (var aw2 = Math.max(i, labelWrapIdx) + 1;
+           aw2 <= angleWrapTo; aw2++) mark(aw2);
+    }
+    if (titleFrom >= 0) {
+      for (var ti2 = titleFrom; ti2 <= titleTo;
+           ti2++) mark(ti2);
+    } else if (m[3] === undefined &&
+        m[4] === undefined && m[5] === undefined) {
+      var cand2 = Math.max(wrapIdx, labelWrapIdx,
+        angleWrapTo, i) + 1;
+      if (cand2 < lines.length &&
+          !fenceLine[cand2] &&
+          wrappedTitle(cand2) !== null) mark(cand2);
+    }
+    return true;
+  }
   /* Fenced code is code: a reference or a definition
    * inside one stays exact, never rewritten in place
    * or dropped as used.  Quote markers strip before
@@ -21735,9 +21774,11 @@ function resolveRichRefs(text) {
       if (refMail) href = "mailto:" +
         (refMail[1] || "").replace(/(?:[,;]|%3[bB]|%2[cC])(?:[ \\t]|%20|%09)*/g, ",").replace(/ /g, "%20").replace(/\\t/g, "%09").replace(/(?:[\\u00AD\\u00A0\\u034F\\u0600-\\u0605\\u061C\\u070F\\u0890\\u0891\\u08E2\\u115F\\u1160\\u1680\\u17B4\\u17B5\\u180B-\\u180F\\u2000-\\u200F\\u2028\\u2029\\u202A-\\u202E\\u202F\\u205F\\u2060-\\u2064\\u2066-\\u206F\\u3000\\u3164\\uFE00-\\uFE0F\\uFEFF\\uFFA0\\uFFF9-\\uFFFB]|\\uDB40[\\uDC01\\uDC20-\\uDC7F\\uDD00-\\uDDEF]|\\uD82F[\\uDCA0-\\uDCA3]|\\uD834[\\uDD73-\\uDD82]|\\uD80D[\\uDC30-\\uDC38])/g, richUniSpaceChar) + richMailHeaders(refMail[2] || "");
     }
-    if (!href) continue;
+    if (!href) { markMailLines(true); continue; }
     var key = norm(defLab.label);
-    if (!key || defs[key]) continue;
+    if (!key || defs[key]) {
+      markMailLines(true); continue;
+    }
     if (m[3] === undefined && m[4] === undefined &&
         m[5] === undefined) {
       var candIdx =
@@ -21771,6 +21812,7 @@ function resolveRichRefs(text) {
       title:(function(s){var c=s.slice(0,200);return (/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))||(/[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]$/u.test(c)&&/^\\p{L}/u.test(s.slice(200)))||(/[\\u1100-\\u115F\\uA960-\\uA97C]$/.test(c)&&/^[\\u1100-\\u115F\\uA960-\\uA97C\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF\\uAC00-\\uD7A3]/.test(s.slice(200)))||(/[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\uAC00-\\uD7A3]$/.test(c)&&/^[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(200)))||(/[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]$/.test(c)&&/^[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(200)))||/[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}\\u200C\\u200D]$/u.test(c)||(/\\r$/.test(c)&&/^\\n/.test(s.charAt(c.length))))?c.replace(/(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]*(?:\\p{L}(?:\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]\\p{L})+\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]?|\\p{L}\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]|[\\u1100-\\u115F\\uA960-\\uA97C]+[\\u1160-\\u11A7\\uD7B0-\\uD7C6]*[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u1160-\\u11A7\\uD7B0-\\uD7C6]+[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]+|[\\uAC00-\\uD7A3][\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|(?:[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*(?:\\u200D[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*)*))(?:[\\u200C\\u200D])?|[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+|[\\u200C\\r]+)$/u,function(m){return m.length>1&&/\\u200C+$/.test(m)&&!/^[\\u200C\\r]+$/.test(m)&&!/^[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+\\u200C+$/u.test(m)&&!/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\\u200C+$/,""):""}):c})((richDestTitle(m[3] || m[4] || m[5] || "")
       .trim())).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
     defLine[i] = key;
+    markMailLines(false);
     if (labelWrapIdx >= 0) wrapLine[labelWrapIdx] = key;
     if (wrapIdx >= 0) wrapLine[wrapIdx] = key;
     if (angleWrapTo >= 0) {
@@ -21785,7 +21827,8 @@ function resolveRichRefs(text) {
       }
     }
   }
-  if (!Object.keys(defs).length) return s;
+  if (!Object.keys(defs).length &&
+      !Object.keys(junkLine).length) return s;
   var used = Object.create(null);
   function inline(label, def, image) {
     var title = def.title.replace(/([\\\\"])/g, "\\\\$1");
@@ -21965,7 +22008,8 @@ function resolveRichRefs(text) {
   var out = lines.map(function () { return null; });
   var skipLine = Object.create(null);
   for (i = 0; i < lines.length; i++) {
-    if (defLine[i] || wrapLine[i]) continue;
+    if (defLine[i] || wrapLine[i] ||
+        junkLine[i]) continue;
     if (fenceLine[i] || !lines[i].trim()) {
       out[i] = lines[i];
       continue;
@@ -21973,6 +22017,7 @@ function resolveRichRefs(text) {
     var group = [lines[i]], j = i;
     while (j + 1 < lines.length && lines[j + 1].trim() &&
         !defLine[j + 1] && !wrapLine[j + 1] &&
+        !junkLine[j + 1] &&
         !fenceLine[j + 1] &&
         ((openBrackets(group.join("\\n")) > 0 &&
           !refBlockStart(lines[j + 1])) ||
@@ -21998,7 +22043,17 @@ function resolveRichRefs(text) {
     if (skipLine[i]) continue;
     var owner = defLine[i] || wrapLine[i];
     if (owner && used[owner]) continue;
-    kept.push(owner ? lines[i] : out[i]);
+    var keptLine = owner || junkLine[i]
+      ? lines[i] : out[i];
+    if (mailLine[i] && keptLine) {
+      keptLine = keptLine.replace(/@/g,
+        function (whole, offset, text) {
+          var prev = text.charAt(offset - 1);
+          return prev === "\\\\" ||
+              prev === "\\uE009" ? "@" : "\\uE009@";
+        });
+    }
+    kept.push(keptLine);
   }
   return kept.join("\\n");
 }
