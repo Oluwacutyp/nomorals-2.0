@@ -18921,11 +18921,16 @@ function richDestWords(href) {
  * label as a link. Tight grammar: no scheme (an
  * unknown scheme or drive letter refuses), no
  * protocol-relative host, no backslash (browsers
- * read it as a slash), no spaces, quotes or
- * controls, and a bare #fragment stays the
- * heading-anchor form. Images never use this:
- * a relative image still degrades to plain
- * "Image: alt" words. */
+ * read it as a slash), no quotes or controls, and
+ * a bare #fragment stays the heading-anchor form.
+ * Whitespace inside a quoted HTML href (or any
+ * destination that reaches here whole) percent-
+ * encodes exactly as in the markdown angle form,
+ * so <a href="/guide/my page"> links whole like
+ * [docs](</guide/my page>) instead of standing
+ * literal. Images never use this: a relative
+ * image still degrades to plain "Image: alt"
+ * words. */
 function richRelativeHref(raw) {
   var s = String(raw === undefined || raw === null
     ? "" : raw).trim();
@@ -18935,6 +18940,8 @@ function richRelativeHref(raw) {
   if (!s || s.length > 2000) return "";
   if (/^(?:\/\/|#)/.test(s)) return "";
   if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(s)) return "";
+  s = s.replace(/ /g, "%20").replace(/\t/g, "%09")
+    .replace(/\r\n|\r|\n/g, "%0A");
   if (/[\s<>"'\\\u0000-\u001F\u007F]/.test(s)) {
     return "";
   }
