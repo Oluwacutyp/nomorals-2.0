@@ -13482,11 +13482,11 @@ function documentDownloadName(row) {
   };
   var ext = "", stemRaw = raw;
   var match = raw.match(
-    /[.\\uff0e\\u3002\\uff61\\u2024\\ufe52](tar[.\\uff0e\\u3002\\uff61\\u2024\\ufe52](?:gz|bz2|xz|zst)|[^\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52]{1,64})[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]*$/i);
+    /[.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65](tar[.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65](?:gz|bz2|xz|zst)|[^\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]{1,100})[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]*$/i);
   if (match && match.index > 0) {
     ext = raw.charAt(match.index) +
-      clean(match[1], 72, 72)
-      .replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/, "");
+      clean(match[1], 100, 200)
+      .replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/, "");
     if (ext.length > 1) {
       stemRaw = raw.slice(0, match.index);
     } else {
@@ -13500,7 +13500,7 @@ function documentDownloadName(row) {
       ec >= 0xd800 && ec <= 0xdbff ? 2 : 3;
   }
   var stem = clean(stemRaw, 200 - ext.length,
-    240 - extBytes).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/, "");
+    240 - extBytes).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/, "");
   /* A padded or lookalike device name must not
    * read as -- or trim into -- a reserved name:
    * leading space/dot (trimmed by save dialogs),
@@ -13513,15 +13513,15 @@ function documentDownloadName(row) {
    * or path characters dash like ASCII.
    * Ordinary names survive. */
   var lead = (stem.match(
-    /^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u200c\\u200d\\ufe00-\\ufe0f\\u115f\\u1160\\u3164\\uffa0\\u2800\\ufffc\\u{e0100}-\\u{e01ef}]+/u)
+    /^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65\\u200c\\u200d\\ufe00-\\ufe0f\\u115f\\u1160\\u3164\\uffa0\\u2800\\ufffc\\u{e0100}-\\u{e01ef}]+/u)
     || [""])[0].length;
   var rest = stem.slice(lead);
-  var firstDot = rest.search(/[.\\uff0e\\u3002\\uff61\\u2024\\ufe52]/);
+  var firstDot = rest.search(/[.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]/);
   var core = (firstDot < 0 ? rest :
-    rest.slice(0, firstDot)).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/, "");
+    rest.slice(0, firstDot)).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/, "");
   var lower = core.replace(
     /[\\u200c\\u200d\\ufe00-\\ufe0f\\u115f\\u1160\\u3164\\uffa0\\u2800\\ufffc\\u{e0100}-\\u{e01ef}]/gu,
-    "").replace(/^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52]+|[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/g, "")
+    "").replace(/^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+|[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/g, "")
     .normalize("NFKC").toLowerCase();
   if (["con", "prn", "aux", "nul", "conin$",
         "conout$"].indexOf(lower) >= 0 ||
@@ -13783,11 +13783,11 @@ function imageDownloadName(row) {
   };
   var ext = "", stemRaw = raw;
   var match = raw.match(
-    /[.\\uff0e\\u3002\\uff61\\u2024\\ufe52](tar[.\\uff0e\\u3002\\uff61\\u2024\\ufe52](?:gz|bz2|xz|zst)|[^\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52]{1,64})[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]*$/i);
+    /[.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65](tar[.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65](?:gz|bz2|xz|zst)|[^\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]{1,100})[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]*$/i);
   if (match && match.index > 0) {
     ext = raw.charAt(match.index) +
-      clean(match[1], 72, 72)
-      .replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/, "");
+      clean(match[1], 100, 200)
+      .replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/, "");
     if (ext.length > 1) {
       stemRaw = raw.slice(0, match.index);
     } else {
@@ -13801,7 +13801,7 @@ function imageDownloadName(row) {
       ec >= 0xd800 && ec <= 0xdbff ? 2 : 3;
   }
   var stem = clean(stemRaw, 200 - ext.length,
-    240 - extBytes).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/, "");
+    240 - extBytes).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/, "");
   /* A padded or lookalike device name must not
    * read as -- or trim into -- a reserved name:
    * leading space/dot (trimmed by save dialogs),
@@ -13814,15 +13814,15 @@ function imageDownloadName(row) {
    * or path characters dash like ASCII.
    * Ordinary names survive. */
   var lead = (stem.match(
-    /^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u200c\\u200d\\ufe00-\\ufe0f\\u115f\\u1160\\u3164\\uffa0\\u2800\\ufffc\\u{e0100}-\\u{e01ef}]+/u)
+    /^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65\\u200c\\u200d\\ufe00-\\ufe0f\\u115f\\u1160\\u3164\\uffa0\\u2800\\ufffc\\u{e0100}-\\u{e01ef}]+/u)
     || [""])[0].length;
   var rest = stem.slice(lead);
-  var firstDot = rest.search(/[.\\uff0e\\u3002\\uff61\\u2024\\ufe52]/);
+  var firstDot = rest.search(/[.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]/);
   var core = (firstDot < 0 ? rest :
-    rest.slice(0, firstDot)).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/, "");
+    rest.slice(0, firstDot)).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/, "");
   var lower = core.replace(
     /[\\u200c\\u200d\\ufe00-\\ufe0f\\u115f\\u1160\\u3164\\uffa0\\u2800\\ufffc\\u{e0100}-\\u{e01ef}]/gu,
-    "").replace(/^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52]+|[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/g, "")
+    "").replace(/^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+|[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/g, "")
     .normalize("NFKC").toLowerCase();
   if (["con", "prn", "aux", "nul", "conin$",
         "conout$"].indexOf(lower) >= 0 ||
@@ -14084,11 +14084,11 @@ function videoDownloadName(row) {
   };
   var ext = "", stemRaw = raw;
   var match = raw.match(
-    /[.\\uff0e\\u3002\\uff61\\u2024\\ufe52](tar[.\\uff0e\\u3002\\uff61\\u2024\\ufe52](?:gz|bz2|xz|zst)|[^\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52]{1,64})[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]*$/i);
+    /[.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65](tar[.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65](?:gz|bz2|xz|zst)|[^\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]{1,100})[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]*$/i);
   if (match && match.index > 0) {
     ext = raw.charAt(match.index) +
-      clean(match[1], 72, 72)
-      .replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/, "");
+      clean(match[1], 100, 200)
+      .replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/, "");
     if (ext.length > 1) {
       stemRaw = raw.slice(0, match.index);
     } else {
@@ -14102,7 +14102,7 @@ function videoDownloadName(row) {
       ec >= 0xd800 && ec <= 0xdbff ? 2 : 3;
   }
   var stem = clean(stemRaw, 200 - ext.length,
-    240 - extBytes).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/, "");
+    240 - extBytes).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/, "");
   /* A padded or lookalike device name must not
    * read as -- or trim into -- a reserved name:
    * leading space/dot (trimmed by save dialogs),
@@ -14115,15 +14115,15 @@ function videoDownloadName(row) {
    * or path characters dash like ASCII.
    * Ordinary names survive. */
   var lead = (stem.match(
-    /^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u200c\\u200d\\ufe00-\\ufe0f\\u115f\\u1160\\u3164\\uffa0\\u2800\\ufffc\\u{e0100}-\\u{e01ef}]+/u)
+    /^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65\\u200c\\u200d\\ufe00-\\ufe0f\\u115f\\u1160\\u3164\\uffa0\\u2800\\ufffc\\u{e0100}-\\u{e01ef}]+/u)
     || [""])[0].length;
   var rest = stem.slice(lead);
-  var firstDot = rest.search(/[.\\uff0e\\u3002\\uff61\\u2024\\ufe52]/);
+  var firstDot = rest.search(/[.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]/);
   var core = (firstDot < 0 ? rest :
-    rest.slice(0, firstDot)).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/, "");
+    rest.slice(0, firstDot)).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/, "");
   var lower = core.replace(
     /[\\u200c\\u200d\\ufe00-\\ufe0f\\u115f\\u1160\\u3164\\uffa0\\u2800\\ufffc\\u{e0100}-\\u{e01ef}]/gu,
-    "").replace(/^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52]+|[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/g, "")
+    "").replace(/^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+|[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/g, "")
     .normalize("NFKC").toLowerCase();
   if (["con", "prn", "aux", "nul", "conin$",
         "conout$"].indexOf(lower) >= 0 ||
@@ -24763,11 +24763,11 @@ function lightboxDownloadName(m) {
   };
   var ext = "", stemRaw = raw;
   var match = raw.match(
-    /[.\\uff0e\\u3002\\uff61\\u2024\\ufe52](tar[.\\uff0e\\u3002\\uff61\\u2024\\ufe52](?:gz|bz2|xz|zst)|[^\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52]{1,64})[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]*$/i);
+    /[.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65](tar[.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65](?:gz|bz2|xz|zst)|[^\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]{1,100})[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]*$/i);
   if (match && match.index > 0) {
     ext = raw.charAt(match.index) +
-      clean(match[1], 72, 72)
-      .replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/, "");
+      clean(match[1], 100, 200)
+      .replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/, "");
     if (ext.length > 1) {
       stemRaw = raw.slice(0, match.index);
     } else {
@@ -24781,7 +24781,7 @@ function lightboxDownloadName(m) {
       ec >= 0xd800 && ec <= 0xdbff ? 2 : 3;
   }
   var stem = clean(stemRaw, 200 - ext.length,
-    240 - extBytes).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/, "");
+    240 - extBytes).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/, "");
   /* A padded or lookalike device name must not
    * read as -- or trim into -- a reserved name:
    * leading space/dot (trimmed by save dialogs),
@@ -24794,15 +24794,15 @@ function lightboxDownloadName(m) {
    * or path characters dash like ASCII.
    * Ordinary names survive. */
   var lead = (stem.match(
-    /^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u200c\\u200d\\ufe00-\\ufe0f\\u115f\\u1160\\u3164\\uffa0\\u2800\\ufffc\\u{e0100}-\\u{e01ef}]+/u)
+    /^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65\\u200c\\u200d\\ufe00-\\ufe0f\\u115f\\u1160\\u3164\\uffa0\\u2800\\ufffc\\u{e0100}-\\u{e01ef}]+/u)
     || [""])[0].length;
   var rest = stem.slice(lead);
-  var firstDot = rest.search(/[.\\uff0e\\u3002\\uff61\\u2024\\ufe52]/);
+  var firstDot = rest.search(/[.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]/);
   var core = (firstDot < 0 ? rest :
-    rest.slice(0, firstDot)).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/, "");
+    rest.slice(0, firstDot)).replace(/[. \\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/, "");
   var lower = core.replace(
     /[\\u200c\\u200d\\ufe00-\\ufe0f\\u115f\\u1160\\u3164\\uffa0\\u2800\\ufffc\\u{e0100}-\\u{e01ef}]/gu,
-    "").replace(/^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52]+|[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52]+$/g, "")
+    "").replace(/^[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+|[\\s.\\uff0e\\u3002\\uff61\\u2024\\ufe52\\u00b7\\u0387\\u0589\\u0701\\u0702\\u1362\\u16eb\\u1735\\u1803\\u2027\\u22c5\\u2e33\\u30fb\\uff65]+$/g, "")
     .normalize("NFKC").toLowerCase();
   if (["con", "prn", "aux", "nul", "conin$",
         "conout$"].indexOf(lower) >= 0 ||
@@ -30796,38 +30796,39 @@ def _download_safe_name(name: str) -> str:
     name = "".join(
         "-" if c in '<>:"|?*\uff1c\uff1e\uff1a\uff02\uff5c\uff1f\uff0a\uff0f\uff3c' else c for c in name
         if c not in "\u034f\u17b4\u17b5")
-    name = name.rstrip(" .\uff0e\u3002\uff61\u2024\ufe52\u3000")
+    name = name.rstrip(" .\uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65\u3000")
     # A padded or lookalike device name must not
     # read as -- or trim into -- a reserved name:
     # joiner/selector/filler padding, fullwidth,
     # mathematical or circled letters. Key on the
     # core with padding stripped and compatibility
     # forms folded; a dot lookalike
-    # (fullwidth/ideographic) separates the
+    # (fullwidth/ideographic/middle-dot and
+    # kin) separates the
     # stem like a dot, and fullwidth illegal
     # or path characters dash like ASCII.
     # Ordinary names survive.
     lead = re.match(
-        r"^[\s.\uff0e\u3002\uff61\u2024\ufe52\u200c\u200d\ufe00-\ufe0f"
+        r"^[\s.\uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65\u200c\u200d\ufe00-\ufe0f"
         r"\u115f\u1160\u3164\uffa0\u2800\ufffc"
         r"\U000e0100-\U000e01ef]+", name)
     lead = lead.end() if lead else 0
     sep = re.search(
-        r"[.\uff0e\u3002\uff61\u2024\ufe52]", name[lead:])
+        r"[.\uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65]", name[lead:])
     if sep:
         stem = name[lead:lead + sep.start()]
         dot = sep.group(0)
         rest = name[lead + sep.end():]
     else:
         stem, dot, rest = name[lead:], "", ""
-    stem = stem.rstrip(" .\uff0e\u3002\uff61\u2024\ufe52\u3000")
+    stem = stem.rstrip(" .\uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65\u3000")
     key = re.sub(
         r"[\u200c\u200d\ufe00-\ufe0f"
         r"\u115f\u1160\u3164\uffa0\u2800\ufffc"
         r"\U000e0100-\U000e01ef]", "", stem)
     key = unicodedata.normalize(
         "NFKC",
-        re.sub(r"^[\s.\uff0e\u3002\uff61\u2024\ufe52]+|[\s.\uff0e\u3002\uff61\u2024\ufe52]+$", "", key)).lower()
+        re.sub(r"^[\s.\uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65]+|[\s.\uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65]+$", "", key)).lower()
     if key in (
             "con", "prn", "aux", "nul", "conin$",
             "conout$") or re.fullmatch(
@@ -30845,19 +30846,25 @@ def _cap_media_name(name: str) -> str:
     exceed the 255-byte filesystem name limit."""
     ext = ""
     match = re.search(
-        r"[.\uff0e\u3002\uff61\u2024\ufe52](tar[.\uff0e\u3002\uff61\u2024\ufe52](?:gz|bz2|xz|zst)|[^\s.\uff0e\u3002\uff61\u2024\ufe52]{1,64})"
-        r"[. \uff0e\u3002\uff61\u2024\ufe52]*$", name, re.I)
+        r"[.\uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65](tar[.\uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65](?:gz|bz2|xz|zst)|[^\s.\uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65]{1,100})"
+        r"[. \uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65]*$", name, re.I)
     if match and match.start() > 0:
         ext = (name[match.start()] +
                match.group(1))
         name = name[:match.start()]
+        # A 100-char multibyte extension alone can
+        # exceed the byte budget; trim it cluster-
+        # whole so stem + ext stays within 240.
+        while len(ext) > 1 and len(
+                ext.encode()) > 200:
+            ext = _drop_last_cluster(ext)
     stem = _grapheme_cap(
-        name.rstrip(" .\uff0e\u3002\uff61\u2024\ufe52\u3000"), 120 - len(ext))
-    stem = stem.rstrip(" .\uff0e\u3002\uff61\u2024\ufe52\u3000")
+        name.rstrip(" .\uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65\u3000"), 120 - len(ext))
+    stem = stem.rstrip(" .\uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65\u3000")
     while stem and len(
             (stem + ext).encode()) > 240:
         stem = _drop_last_cluster(
-            stem).rstrip(" .\uff0e\u3002\uff61\u2024\ufe52\u3000")
+            stem).rstrip(" .\uff0e\u3002\uff61\u2024\ufe52\u00b7\u0387\u0589\u0701\u0702\u1362\u16eb\u1735\u1803\u2027\u22c5\u2e33\u30fb\uff65\u3000")
     return stem + ext
 
 
