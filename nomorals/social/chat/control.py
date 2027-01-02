@@ -459,6 +459,8 @@ LEGACY_COMMAND_ALIASES.update({
     "badge": "adminbadge",
     "reactpost": "statusreactpost",
     "album": "voalbum",
+    # /wallet is the Peace spelling of the purse card.
+    "wallet": "balance",
 })
 
 #: Peer-bot muscle-memory doors (WhatsApp-bot parity sweep,

@@ -22737,7 +22737,72 @@ class RuntimeGroupMixin:
             buttons.append(vault_row)
         if exch_cfg.get("enabled", True):
             buttons.append([("🔄 Convert", "convert")])
+        if str(tail or "").strip().lower() == "card":
+            self._wallet_card_send(message, name, wallet, bank,
+                                   estate, surface, key)
         return self._card(message, card, buttons)
+
+    def _wallet_card_send(self, message, name, wallet, bank,
+                          estate, surface, key):  # type: ignore[no-untyped-def]
+        """/wallet card: the purse as a designed card message on
+        WhatsApp; the plain card above stays the complete read
+        on every surface. Silent when the surface has no card
+        verb — never a claim, never an error in the purse."""
+        import html as _html
+
+        chat = message.chat
+        if str(getattr(chat, "platform", "") or "") != "whatsapp":
+            return
+        adapter = self._adapter_for("whatsapp")
+        fn = getattr(adapter, "send_native_card", None)
+        if not callable(fn):
+            return
+        from ...social.chat.typography import sparks
+
+        rows = [("Wallet", sparks(wallet))]
+        if bank:
+            rows.append(("Banked", sparks(bank)))
+            rows.append(("Total", sparks(wallet + bank)))
+        if estate.get("gems"):
+            rows.append(("Gems", f"{estate['gems']} 💎"))
+        if estate.get("property_count"):
+            rows.append(("Property",
+                         f"{estate['property_count']} · "
+                         f"{sparks(estate['property_value'])}"))
+        rows.append(("Group treasury",
+                     sparks(surface.economy.treasury_balance(key))))
+        body = "".join(
+            '<div class="r"><span>' + _html.escape(str(k))
+            + "</span><b>" + _html.escape(str(v)) + "</b></div>"
+            for k, v in rows)
+        doc = (
+            '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,'
+            'initial-scale=1"><style>*{box-sizing:border-box}'
+            'body{margin:0;font-family:system-ui,sans-serif;'
+            'background:linear-gradient(150deg,#1b0533,#3b0a6d '
+            '55%,#0a2a4d);color:#f3eaff;padding:16px}'
+            'h1{font-size:19px;margin:0 0 2px}'
+            '.hl{font-size:11px;letter-spacing:2px;'
+            'text-transform:uppercase;opacity:.7}'
+            '.hero{font-size:30px;font-weight:800;margin:6px 0 '
+            '2px;color:#ffd76a}'
+            '.r{display:flex;justify-content:space-between;'
+            'gap:12px;padding:7px 0;border-bottom:1px solid '
+            'rgba(255,255,255,.14);font-size:14px}'
+            '.r span{opacity:.8}.f{margin-top:12px;'
+            'font-size:11px;opacity:.6;text-align:center}'
+            '</style></head><body><h1>💰 '
+            + _html.escape(str(name)) + '</h1>'
+            '<div class="hl">Wallet</div><div class="hero">'
+            + _html.escape(sparks(wallet + bank)) + "</div>"
+            + body
+            + '<div class="f">Devon · peacethefirst</div>'
+            "</body></html>")
+        try:
+            fn(chat, f"💰 {name}", doc)
+        except Exception:
+            pass
 
     def _control_balance_dm(self, message):  # type: ignore[no-untyped-def]
         """DM-safe read-only balance listing (B-3): the member's

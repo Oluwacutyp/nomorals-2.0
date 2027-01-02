@@ -7000,6 +7000,30 @@ class WhatsAppAdapter(ChatAdapter):
         return self._admin_cmd("send_vo_album", {
             "chat": self._jid(chat), "items": shaped}, timeout=120)
 
+    def send_native_card(self, chat: ChatRef, title: str,
+                         html: str, *, height: int = 460
+                         ) -> dict[str, Any]:
+        """Designed card message (self-contained HTML, bounded).
+        The plain message rides alongside from the caller — the
+        card is display, real state stays on commands."""
+        html = str(html or "")
+        if not html.strip():
+            return {"ok": False,
+                    "error": "card needs html"}
+        if len(html.encode("utf-8")) > 64 * 1024:
+            return {"ok": False, "error": (
+                "card html is oversize (64KB cap)")}
+        if "http://" in html or "https://" in html:
+            return {"ok": False, "error": (
+                "card html must be self-contained "
+                "(no external urls)")}
+        return self._admin_cmd("send_native_card", {
+            "chat": self._jid(chat),
+            "title": str(title or "Devon").strip()[:120],
+            "html": html,
+            "height": max(200, min(900, int(height or 460)))},
+            timeout=20)
+
     # -- wave 43: list/buttons, business quick replies + away/
     #    greeting, catalog cart/orders, flows, broadcast,
     #    live location, group events, block/report lifecycles --

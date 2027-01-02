@@ -57,12 +57,12 @@
 // socket and touches no credentials.
 
 import fs from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 export const PEACEPORT_VERBS = [
   'send_native_form', 'send_webview', 'send_icon_buttons',
   'send_biz_pills', 'admin_badge', 'status_reaction_post',
-  'send_vo_album',
+  'send_vo_album', 'send_native_card',
 ];
 
 const clean = (s, cap) => String(s ?? '')
@@ -499,6 +499,77 @@ export async function sendVoAlbum({ sock, chat, items, prepare,
   return { parent_id: parent.key.id, message_ids: ids, images, videos };
 }
 
+// ── native card ─────────────────────────────────────────────────────
+// The card surface Peace proved live 2027-01-02 (owner phone,
+// playable board + wallet): rich-response message, markdown
+// section on top, HTML inside an embedded screen tab, edit
+// relay right after. Own bot JID only (device suffix stripped);
+// no foreign proof, number, branding or external url rides it.
+// HTML is self-contained and bounded; nothing in it can call
+// back, so callers keep real state on commands and send the
+// plain message alongside.
+
+export const NATIVE_CARD_MAX_HTML = 64 * 1024;
+
+export function validateNativeCard(req) {
+  const html = String(req?.html || '');
+  if (!html.trim()) return 'send_native_card needs html';
+  if (Buffer.byteLength(html) > NATIVE_CARD_MAX_HTML) {
+    return 'send_native_card html is oversize (64KB cap)';
+  }
+  if (/https?:\/\//i.test(html)) {
+    return 'send_native_card html must be self-contained '
+      + '(no external urls)';
+  }
+  return '';
+}
+
+export function buildNativeCardContent(req, botJid,
+  responseId) {
+  const jid = String(botJid || '').replace(/:\d+@/, '@');
+  if (!/@(s\.whatsapp\.net|lid|bot)$/.test(jid)) {
+    throw new Error('send_native_card needs own bot jid');
+  }
+  const t = clean(req.title, 120) || 'Devon';
+  const h = Math.min(900, Math.max(200,
+    Math.round(Number(req.height) || 460)));
+  const unified = {
+    response_id: responseId,
+    sections: [{ __typename: 'GenAIUnifiedResponseSection',
+      view_model: { __typename: 'GenAISingleLayoutViewModel',
+        primitive: { __typename: 'GenAIMarkdownTextUXPrimitive',
+          text: t } } }],
+    embedded_screens: [{ title: 'Preview', content: [{
+      __typename: 'FOAIDNixelButtonSheets',
+      tabs: [{ id: 'tab_0', tab_header: t,
+        sections: [{ __typename: 'GenAIUnifiedResponseSection',
+          view_model: { __typename: 'GenAISingleLayoutViewModel',
+            primitive: {
+              __typename: 'GenAIaeacdsnwHtmlPrimitive',
+              payload: String(req.html), trusted_sources: [],
+              height: h } } }],
+        step_entries: [] }],
+    }] }],
+  };
+  return {
+    messageContextInfo: {
+      deviceListMetadata: {}, deviceListMetadataVersion: 2,
+      botMetadata: { botResponseId: responseId,
+        messageDisclaimerText: t },
+    },
+    botForwardedMessage: { message: { richResponseMessage: {
+      messageType: 1,
+      submessages: [{ messageType: 2, messageText: t }],
+      unifiedResponse: {
+        data: Buffer.from(JSON.stringify(unified)).toString('base64') },
+      contextInfo: {
+        forwardingScore: 1, isForwarded: true, forwardOrigin: 4,
+        forwardedAiBotMessageInfo: { botJid: jid },
+      },
+    } } },
+  };
+}
+
 // ── validation + handler ────────────────────────────────────────────
 
 export function validatePeacePortCmd(req) {
@@ -550,6 +621,10 @@ export function validatePeacePortCmd(req) {
   }
   if (cmd === 'send_vo_album') {
     const e = validateAlbumItems(req.items);
+    if (e) errors.push(e);
+  }
+  if (cmd === 'send_native_card') {
+    const e = validateNativeCard(req);
     if (e) errors.push(e);
   }
   return errors;
@@ -674,6 +749,27 @@ export default function registerPeacePortCommands(deps) {
         interactiveAnnotations: [annotation],
       }, { statusJidList: req.audience.map(String) });
       return { ok: true, message_id: sent?.key?.id || '' };
+    },
+
+    send_native_card: async (req) => {
+      const chat = String(req.chat);
+      const wa = getSocket();
+      const responseId = randomUUID();
+      const content = buildNativeCardContent(
+        req, wa.user?.id, responseId);
+      const messageId = await relay(chat, content, req, []);
+      // Edit refresh right after — part of the working shape;
+      // failure never fails the send, the card already relayed.
+      try {
+        const editId = '3EB0' + randomUUID().replace(/-/g, '')
+          .slice(0, 36).toUpperCase();
+        await wa.relayMessage(chat, { botForwardedMessage: {
+          message: { protocolMessage: {
+            key: { remoteJid: chat, fromMe: true, id: messageId },
+            type: 14, editedMessage: content,
+          } } } }, { messageId: editId });
+      } catch { /* best-effort */ }
+      return { ok: true, message_id: messageId };
     },
 
     send_vo_album: async (req) => {

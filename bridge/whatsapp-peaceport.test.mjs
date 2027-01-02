@@ -262,3 +262,29 @@ test('handler: dedupe_key replays without a second send', async () => {
   assert.equal(sent.length, 1);
   assert.equal(replies[1].obj.deduped, true);
 });
+
+test('handler: native card embedded screen, own jid, edit relay', async () => {
+  const { handle, sent, replies } = fakeBridge(null);
+  await handle(null, { id: 1, cmd: 'send_native_card',
+    chat: '1@g.us', title: '💰 Wallet',
+    html: '<!DOCTYPE html><html><body>hi</body></html>' });
+  assert.equal(replies[0].obj.ok, true);
+  const rich = sent[0].message.botForwardedMessage.message
+    .richResponseMessage;
+  assert.equal(rich.contextInfo.forwardedAiBotMessageInfo.botJid,
+    '2348012345678@s.whatsapp.net');
+  const unified = JSON.parse(Buffer.from(
+    rich.unifiedResponse.data, 'base64').toString());
+  const tab = unified.embedded_screens[0].content[0].tabs[0];
+  assert.equal(tab.sections[0].view_model.primitive.__typename,
+    'GenAIaeacdsnwHtmlPrimitive');
+  assert.deepEqual(tab.sections[0].view_model.primitive
+    .trusted_sources, []);
+  assert.equal(sent[1].message.botForwardedMessage.message
+    .protocolMessage.type, 14);
+  const bad = await handle(null, { id: 2, cmd: 'send_native_card',
+    chat: '1@g.us', title: 'x',
+    html: '<img src="https://example.com/x.png">' });
+  assert.equal(bad, true);
+  assert.equal(replies[1].obj.ok, false);
+});

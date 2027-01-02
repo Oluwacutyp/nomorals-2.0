@@ -156,3 +156,23 @@ def test_node_fake_leg_suite():
         ["node", "--test", "bridge/whatsapp-peaceport.test.mjs"],
         cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_native_card_adapter_gates():
+    adapter, calls = adapter_with_capture()
+    out = adapter.send_native_card(
+        GROUP, "💰 Wallet", "<!DOCTYPE html><html></html>")
+    assert out["ok"]
+    cmd, payload = calls[-1]
+    assert cmd == "send_native_card"
+    assert payload["height"] == 460
+    assert not adapter.send_native_card(GROUP, "x", "")["ok"]
+    assert not adapter.send_native_card(
+        GROUP, "x", '<a href="https://example.com">x</a>')["ok"]
+    assert not adapter.send_native_card(
+        GROUP, "x", "y" * (64 * 1024 + 1))["ok"]
+
+
+def test_wallet_alias_resolves_to_balance():
+    from nomorals.social.chat.control import LEGACY_COMMAND_ALIASES
+    assert LEGACY_COMMAND_ALIASES["wallet"] == "balance"

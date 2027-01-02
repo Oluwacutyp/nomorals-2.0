@@ -45,7 +45,7 @@ import (
 var peacePortVerbs = []string{
 	"send_native_form", "send_webview", "send_icon_buttons",
 	"send_biz_pills", "admin_badge", "status_reaction_post",
-	"send_vo_album",
+	"send_vo_album", "send_native_card",
 }
 
 func isPeacePortVerb(cmd string) bool {
@@ -515,6 +515,12 @@ func (b *bridge) handlePeacePortCommand(ctx context.Context,
 	cmd := req.str("cmd")
 	if !isPeacePortVerb(cmd) {
 		return false
+	}
+	if cmd == "send_native_card" {
+		b.reply(cc, id, map[string]any{"ok": false, "error": "send_native_card rides the " +
+			"Node/Baileys bridge — this engine has no rich-response " +
+			"card shape wired; nothing was sent"})
+		return true
 	}
 	if cmd == "status_reaction_post" {
 		b.reply(cc, id, map[string]any{"ok": false, "error": "status_reaction_post needs a per-post status " +
