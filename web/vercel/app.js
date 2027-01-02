@@ -2425,9 +2425,9 @@ function readAloudSpeechText(raw) {
    * and a URL in code spoke as "`link". A label
    * or alt carrying a placeholder speaks its code
    * words when the placeholder restores below. */
-  text = text.replace(/<img\b([^<>]*)>/gi,
+  text = text.replace(/<img\b((?:(?:\\|\uE009)[<>]|[^<>])*)>/gi,
     function (whole, rawAttrs) {
-      var alt = /alt\s*=\s*(?:"([^"]*)"|'([^']*)')/i
+      var alt = /alt\s*=\s*(?:"((?:\\.|\uE009.|[^"\\])*)"|'((?:\\.|\uE009.|[^'\\])*)')/i
         .exec(rawAttrs);
       var words = alt
         ? String(alt[1] || alt[2] || "").trim() : "";
@@ -2435,19 +2435,21 @@ function readAloudSpeechText(raw) {
         : " Image skipped. ";
     });
   text = text.replace(
-    /<a\b([^<>]*)>([\s\S]{0,1000}?)<\/a\s*>/gi,
+    /<a\b((?:(?:\\|\uE009)[<>]|[^<>])*)>([\s\S]{0,1000}?)<\/a\s*>/gi,
     function (whole, rawAttrs, words) {
       if (words.trim()) return words;
-      var title = /title\s*=\s*(?:"([^"]*)"|'([^']*)')/i
+      var title = /title\s*=\s*(?:"((?:\\.|\uE009.|[^"\\])*)"|'((?:\\.|\uE009.|[^'\\])*)')/i
         .exec(rawAttrs);
       if (title && (title[1] || title[2] || "").trim()) {
         return title[1] || title[2];
       }
-      var href = /href\s*=\s*(?:"([^"]*)"|'([^']*)')/i
+      var href = /href\s*=\s*(?:"((?:\\.|\uE009.|[^"\\])*)"|'((?:\\.|\uE009.|[^'\\])*)')/i
         .exec(rawAttrs);
       var dest = href
         ? String(href[1] || href[2] || "").trim() : "";
-      return dest
+      return (typeof richBareDest === "function"
+          ? richBareDest(dest) : dest)
+        .replace(/^(https?:\/\/)[^\/@\s]*@/i, "$1")
         .replace(/^https?:\/\//i, "")
         .replace(/^mailto:/i, "")
         .replace(/^#/, "")
@@ -2496,6 +2498,8 @@ function readAloudSpeechText(raw) {
           : slab.label.trim() ? slab.label
           : (sdest.title.trim() ||
             sdest.href.trim()
+              .replace(/^(https?:\/\/)[^\/@\s]*@/i,
+                "$1")
               .replace(/^https?:\/\//i, "")
               .replace(/^mailto:/i, "")
               .replace(/^#/, "")
@@ -2538,10 +2542,14 @@ function readAloudSpeechText(raw) {
    * label scan above, so what remains here is a
    * standalone address the reader can hear. */
   text = text.replace(
-    /<((?:https?|ftp):\/\/[^\s<>]+)>/gi,
+    /<((?:https?|ftp):\/\/(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+)>/gi,
     function (whole, dest) {
-      return " " + dest.replace(
-        /^(?:https?|ftp):\/\//i, "") + " ";
+      var spokenDest =
+        typeof richBareDest === "function"
+          ? richBareDest(dest) : dest;
+      return " " + spokenDest
+        .replace(/^(?:https?|ftp):\/\/[^\/@\s]*@/i, "")
+        .replace(/^(?:https?|ftp):\/\//i, "") + " ";
     });
   text = text.replace(/<mailto:([^\s<>]+)>/gi, " $1 ");
   text = text.replace(
@@ -17157,6 +17165,15 @@ function extractEntryLinks(text) {
       });
     out.push({ href: safe, label: words || safe });
   }
+  function addMail(address, label) {
+    var mailHref = "mailto:" + address;
+    if (seen[mailHref]) return;
+    seen[mailHref] = true;
+    var words = richHtmlCap(panelLabelWords(label || ""))
+      .replace(/\s+/g, " ").trim();
+    out.push({ href: mailHref,
+      label: words || address });
+  }
   /* A linked image lists its destination under the alt
    * text once; the image file itself is not a link the
    * reader was offered. */
@@ -17205,7 +17222,7 @@ function extractEntryLinks(text) {
    * their attribute URLs never leak in as bare
    * links. */
   s = s.replace(
-    /<a\b([^<>]*)>([\s\S]{0,1000}?)<\/a\s*>/gi,
+    /<a\b((?:(?:\\|\uE009)[<>]|[^<>])*)>([\s\S]{0,1000}?)<\/a\s*>/gi,
     function (whole, rawAttrs, label) {
       var attrs = richHtmlAttrs(rawAttrs);
       var href = safeRichHref(attrs.href || "");
@@ -17234,7 +17251,7 @@ function extractEntryLinks(text) {
       }
       return " ";
     });
-  s = s.replace(/<img\b([^<>]*)>/gi,
+  s = s.replace(/<img\b((?:(?:\\|\uE009)[<>]|[^<>])*)>/gi,
     function (whole, rawAttrs) {
       var attrs = richHtmlAttrs(rawAttrs);
       var src = safeRichHref(attrs.src || "");
@@ -17254,10 +17271,19 @@ function extractEntryLinks(text) {
         ? richBracketLabelAt(s, mi) : null;
       var mdest = mlab
         ? richLinkDestAt(s, mi + mlab.length) : null;
+      var mmail = mlab && mdest
+        ? /^mailto:([A-Za-z0-9._%+-]+@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
+            .exec(mdest.href.trim()) : null;
       if (mlab && mdest &&
-          /^https?:\/\//i.test(mdest.href)) {
-        add(mdest.href, mlab.label.trim()
-          ? mlab.label : (mdest.title || ""));
+          (/^https?:\/\//i.test(mdest.href) || mmail)) {
+        if (mmail) {
+          addMail(mmail[1], mlab.label.trim()
+            ? mlab.label
+            : (mdest.title || mmail[1]));
+        } else {
+          add(mdest.href, mlab.label.trim()
+            ? mlab.label : (mdest.title || ""));
+        }
         mdOut += " ";
         mi += mlab.length + mdest.length; continue;
       }
@@ -17274,6 +17300,19 @@ function extractEntryLinks(text) {
       return " ";
     });
   }
+  masked = masked.replace(
+    /<((?:https?:\/\/)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+)>|<mailto:([A-Za-z0-9._%+-]+)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>/giu,
+    function (whole, dest, local, domain) {
+      if (dest) {
+        var safeAngle = safeRichHref(
+          decodeRichEntities(dest));
+        if (safeAngle) add(safeAngle, safeAngle);
+      } else {
+        addMail(local + "@" + domain,
+          local + "@" + domain);
+      }
+      return " ";
+    });
   var bare = /https?:\/\/[^\s<>"']+/gi;
   while ((m = bare.exec(masked)) !== null) {
     var url = m[0];
@@ -18592,10 +18631,10 @@ function richEscapedConstructAt(s, i) {
         "][" + m[2] + "]" };
   }
   if ((m = rest.match(
-      /^\\<((?:https?:\/\/|mailto:)[^<>\s]{1,500})\\>/i))) {
+      /^\\<((?:https?:\/\/|mailto:)(?:\\.|[^<>\s\\]){1,500})\\?>/i))) {
     return { length: m[0].length, image: false,
-      label: m[1], autolink: true,
-      text: "<" + m[1] + ">" };
+      label: richUnescapePunct(m[1]), autolink: true,
+      text: "<" + richUnescapePunct(m[1]) + ">" };
   }
   return null;
 }
@@ -18623,6 +18662,15 @@ function richReplaceEscapedConstructs(text, fn) {
  * (@) still refuse. */
 function safeRichHref(raw) {
   var s = String(raw === undefined || raw === null ? "" : raw).trim();
+  /* An escaped mark in the destination (angle
+   * autolink, HTML href/src) rides whole, exactly
+   * as in a markdown destination: parens literal,
+   * marks the grammar refuses raw percent-encoded.
+   * The panel masks escapes before parsing and
+   * already listed these; render refused them. */
+  if (typeof richBareDest === "function") {
+    s = richBareDest(s);
+  }
   if (!/^https?:\/\/[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*(?::[0-9]{1,5})?(?:[/?#][^\s<>"'\\]*)?$/iu
       .test(s)) return "";
   if (s.indexOf("..") !== -1 &&
@@ -19243,13 +19291,16 @@ function richMaskCodeSpans(line, spans) {
  * markdown. Unknown tags stay literal words. */
 function richHtmlAttrs(raw) {
   var attrs = Object.create(null), m = null;
-  var re = /([A-Za-z][A-Za-z0-9-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  var re = /([A-Za-z][A-Za-z0-9-]*)\s*=\s*(?:"((?:\\.|\uE009.|[^"\\])*)"|'((?:\\.|\uE009.|[^'\\])*)'|([^\s"'=<>`]+))/g;
   while ((m = re.exec(String(raw || ""))) !== null) {
     var key = m[1].toLowerCase();
     if (!(key in attrs)) {
-      attrs[key] = decodeRichEntities(
+      var val = decodeRichEntities(
         m[2] !== undefined ? m[2] :
         m[3] !== undefined ? m[3] : m[4]);
+      attrs[key] = key === "href" || key === "src"
+        ? richBareDest(val)
+        : richUnmaskEscapes(richUnescapePunct(val));
     }
   }
   return attrs;
@@ -20213,7 +20264,7 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (rest[0] === "<" &&
-        (m = rest.match(/^<img\b([^<>]*)>/i))) {
+        (m = rest.match(/^<img\b((?:(?:\\|\uE009)[<>]|[^<>])*)>/i))) {
       var htmlImg = richHtmlAttrs(m[1]);
       flush();
       if (allowLinks) {
@@ -20227,7 +20278,7 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (rest[0] === "<" &&
-        (m = rest.match(/^<a\b([^<>]*)>([\s\S]{0,1000}?)<\/a\s*>/i)) &&
+        (m = rest.match(/^<a\b((?:(?:\\|\uE009)[<>]|[^<>])*)>([\s\S]{0,1000}?)<\/a\s*>/i)) &&
         m[2].indexOf("\n\n") === -1) {
       var htmlAttrs = richHtmlAttrs(m[1]);
       var htmlHref = safeRichHref(htmlAttrs.href || "");
@@ -20326,7 +20377,7 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (allowLinks &&
-        (m = rest.match(/^<((?:https?:\/\/)[^<>\s]+)>/i))) {
+        (m = rest.match(/^<((?:https?:\/\/)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+)>/i))) {
       var angle = safeRichHref(
         decodeRichEntities(m[1]));
       if (angle) {
@@ -20335,12 +20386,23 @@ function richInlineTokens(text, allowLinks) {
           children: [{ type: "text", text: angle }] });
         i += m[0].length; continue;
       }
+      if (/^https?:\/\/[^\s\/]*@/i.test(
+            richBareDest(decodeRichEntities(m[1])))) {
+        /* Credentialed angle autolink: literal
+         * whole, never an email link minted from
+         * its tail. */
+        buf += "<" + richUnescapePunct(
+          richUnmaskEscapes(m[1])) + ">";
+        i += m[0].length; continue;
+      }
     }
     if (allowLinks &&
-        (m = rest.match(/^<([A-Za-z0-9._%+-]+@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>/u))) {
+        (m = rest.match(/^<(?:mailto:)?([A-Za-z0-9._%+-]+)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>/iu))) {
       flush();
-      out.push({ type: "link", href: "mailto:" + m[1],
-        children: [{ type: "text", text: m[1] }] });
+      var angleMail = m[1] + "@" + m[2];
+      out.push({ type: "link",
+        href: "mailto:" + angleMail,
+        children: [{ type: "text", text: angleMail }] });
       i += m[0].length; continue;
     }
     if (allowLinks &&
@@ -20573,21 +20635,21 @@ function richTableAtomicAt(s, i) {
     return 0;
   }
   if (rest.charAt(0) === "<") {
-    if ((m = rest.match(/^<img\b[^<>]*>/i)) ||
+    if ((m = rest.match(/^<img\b(?:(?:\\|\uE009)[<>]|[^<>])*>/i)) ||
         (m = rest.match(
-          /^<a\b[^<>]*>[\s\S]{0,1000}?<\/a\s*>/i)) ||
+          /^<a\b(?:(?:\\|\uE009)[<>]|[^<>])*>[\s\S]{0,1000}?<\/a\s*>/i)) ||
         (m = rest.match(
           /^<abbr\b[^<>]*>[\s\S]{0,200}?<\/abbr\s*>/i)) ||
         (m = rest.match(
           /^<(strong|b|em|i|s|del|strike|mark|u|sub|sup|kbd|small|span|code)\b[^<>]*>[\s\S]{0,1000}?<\/\1\s*>/i))) {
       if (m[0].indexOf("\n") === -1) return m[0].length;
     }
-    if ((m = rest.match(/^<((?:https?:\/\/)[^<>\s]+)>/i)) &&
+    if ((m = rest.match(/^<((?:https?:\/\/)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+)>/i)) &&
         safeRichHref(decodeRichEntities(m[1]))) {
       return m[0].length;
     }
     if ((m = rest.match(
-          /^<[A-Za-z0-9._%+-]+@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,}>/u))) {
+          /^<(?:mailto:)?[A-Za-z0-9._%+-]+(?:\\@|\uE009@|@)[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,}>/iu))) {
       return m[0].length;
     }
     return 0;
@@ -20895,6 +20957,11 @@ function resolveRichRefs(text) {
     if (!href) {
       var refAnchor = richAnchorTarget(m[1] || m[2]);
       if (refAnchor) href = "#" + refAnchor;
+    }
+    if (!href) {
+      var refMail = /^mailto:([A-Za-z0-9._%+-]+@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
+        .exec(richBareDest(m[1] || m[2]).trim());
+      if (refMail) href = "mailto:" + refMail[1];
     }
     if (!href) continue;
     var key = norm(defLab.label);
@@ -21233,7 +21300,7 @@ function extractRichAbbrevs(text, keepMarkers) {
     /* Destinations, addresses and tags are not prose:
      * a term inside them must not rewrite the href
      * or attribute it sits in. */
-    var protect = /(\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|<https?:\/\/[^<>\s]+>|https?:\/\/[^\s<>"']+|<[A-Za-z\/][^<>\n]*>)/g;
+    var protect = /(\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|<https?:\/\/(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+>|https?:\/\/[^\s<>"']+|<[A-Za-z\/][^<>\n]*>)/g;
     var out = "", last = 0, pm;
     while ((pm = protect.exec(masked)) !== null) {
       out += scanPlain(masked.slice(last, pm.index));
