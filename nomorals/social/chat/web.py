@@ -22725,6 +22725,25 @@ def _clean_favourite_hash(raw: Any) -> str:
                 return ""
     return raw
 
+
+def _place_hash_entry_ids(raw_hash: Any) -> set[str]:
+    """Entry ids one canonical place hash names.
+
+    A favourite / recent / current-place hash can carry
+    ``msg/<id>`` and ``thread/<id>`` segments: those ids
+    are transcript-entry references like a pin or a
+    quote, so the import reservation and the place-door
+    identity law read them from here. Anything that is
+    not a canonical hash names nothing.
+    """
+    clean = _clean_favourite_hash(raw_hash)
+    if not clean:
+        return set()
+    parts = clean[2:].split("/")[1:]
+    return {parts[i + 1] for i in range(0, len(parts), 2)
+            if parts[i] in ("msg", "thread")}
+
+
 _PLACE_DEVICE_RE = re.compile(
     r"^[A-Za-z0-9_-]{8,64}$")
 
@@ -25406,7 +25425,11 @@ class WebAdapter(ChatAdapter):
                 self._load_transcript_locked()
                 self._load_scheduled_locked()
                 self._load_reminders_locked()
-                if self._heal_preview_identity_locked():
+                preview_healed = \
+                    self._heal_preview_identity_locked()
+                place_healed = \
+                    self._heal_place_identity_locked()
+                if preview_healed or place_healed:
                     self._persist_transcript_locked()
         if self.media_dir:
             with self._lock:
@@ -28143,6 +28166,16 @@ class WebAdapter(ChatAdapter):
                          "pinned-place link; nothing "
                          "was changed"}
         with self._lock:
+            if pinned and \
+                    self._place_identity_refusal_locked(
+                        clean):
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_favourite",
+                    "error": "hash names a message "
+                             "that does not exist yet "
+                             "or a pending send; "
+                             "nothing was changed"}
             existing = any(
                 r.get("hash") == clean
                 for r in self._favourites)
@@ -28223,6 +28256,15 @@ class WebAdapter(ChatAdapter):
                          "recent-place link; nothing "
                          "was changed"}
         with self._lock:
+            if self._place_identity_refusal_locked(
+                    clean):
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_recent",
+                    "error": "hash names a message "
+                             "that does not exist yet "
+                             "or a pending send; "
+                             "nothing was changed"}
             base = {"latest_seq": self._transcript_seq,
                     "epoch": self._transcript_epoch}
             if clear:
@@ -28296,6 +28338,15 @@ class WebAdapter(ChatAdapter):
             base = {"latest_seq":
                         self._transcript_seq,
                     "epoch": self._transcript_epoch}
+            if self._place_identity_refusal_locked(
+                    clean_hash):
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_current_place",
+                    "error": "hash names a message "
+                             "that does not exist yet "
+                             "or a pending send; "
+                             "nothing was changed"}
             current = _clean_current_place(
                 self._current_place)
             if current and \
@@ -28875,6 +28926,78 @@ class WebAdapter(ChatAdapter):
                 "composer_draft":
                     self._draft_snapshot_locked(),
                 **base}
+
+    def _place_identity_refusal_locked(
+            self, clean_hash: str) -> bool:
+        """Whether a place hash names a non-entry identity.
+
+        A ``msg/``/``thread/`` segment naming a future
+        ``t-<seq>`` pre-claims a message that does not
+        exist yet (the real entry recorded later under
+        that id would inherit the favourite), and one
+        naming a scheduled/reminder/queued/failed/
+        delivered/cancelled/resolved/in-flight send id
+        names the send namespace, not an entry. A
+        retained or aged-out entry place is honest and
+        stands. Lock held.
+        """
+        send_ids = {
+            str(i.get("id") or "")
+            for i in self._scheduled} | {
+            str(r.get("reminder_id") or "")
+            for r in self._reminders} | {
+            str(i.get("client_id") or "")
+            for i in self._outbox_items} | {
+            str(i.get("client_id") or "")
+            for i in self._undelivered_items} | \
+            set(self._outbox_cancelled) | \
+            set(self._undelivered_resolved) | {
+            str(r.get("client_id") or "")
+            for r in self._delivered} | \
+            set(self._send_claims)
+        for entry_id in _place_hash_entry_ids(clean_hash):
+            if entry_id in send_ids:
+                return True
+            future = re.fullmatch(r"t-(\d+)", entry_id)
+            if future is not None and \
+                    str(int(future.group(1))) == \
+                    future.group(1) and \
+                    int(future.group(1)) > \
+                    self._transcript_seq:
+                return True
+        return False
+
+    def _heal_place_identity_locked(self) -> bool:
+        """Drop persisted place rows naming a squat identity.
+
+        Favourites / recents / current place persisted
+        before the place-door identity law (or by a
+        corrupt store) could name a future ``t-<seq>``
+        or a send id; loading them would let the real
+        entry inherit the place. Returns True when a
+        row dropped. Lock held.
+        """
+        favourites = [
+            r for r in self._favourites
+            if not self._place_identity_refusal_locked(
+                str(r.get("hash") or ""))]
+        recents = [
+            r for r in self._recents
+            if not self._place_identity_refusal_locked(
+                str(r.get("hash") or ""))]
+        current = self._current_place
+        if isinstance(current, dict) and \
+                self._place_identity_refusal_locked(
+                    str(current.get("hash") or "")):
+            current = None
+        changed = (
+            len(favourites) != len(self._favourites)
+            or len(recents) != len(self._recents)
+            or current is not self._current_place)
+        self._favourites = favourites
+        self._recents = recents
+        self._current_place = current
+        return changed
 
     def _heal_preview_identity_locked(self) -> bool:
         """Drop synced previews naming a dead/other identity.
@@ -29588,6 +29711,18 @@ class WebAdapter(ChatAdapter):
             reserved.update(self._outbox_cancelled)
             reserved.update(self._undelivered_resolved)
             reserved.update(self._send_claims)
+            # Place hashes name entries too: a favourite /
+            # recent / current-place deep link to an
+            # aged-out id resolves by id, so an imported
+            # entry under that id would sell its words as
+            # the pinned/visited/current target.
+            for record in (self._favourites
+                           + self._recents):
+                reserved.update(_place_hash_entry_ids(
+                    record.get("hash")))
+            if isinstance(self._current_place, dict):
+                reserved.update(_place_hash_entry_ids(
+                    self._current_place.get("hash")))
             reserved.discard("")
             # Attachment descriptors are claims too: an
             # imported entry naming a descriptor id whose
@@ -29652,6 +29787,15 @@ class WebAdapter(ChatAdapter):
                         else:
                             entry.pop("attachments", None)
                             entry.pop("media", None)
+                    # The batch claims what it keeps: a
+                    # second entry in this same import
+                    # naming the same unknown descriptor
+                    # would otherwise share the identity,
+                    # and deleting the first would keep
+                    # the photo fetchable through the copy.
+                    claimed_media.update(
+                        str(d.get("id") or "")
+                        for d in kept)
                 if "quote" in entry:
                     # Imported quotes are client claims until the
                     # target resolves in the synced transcript
