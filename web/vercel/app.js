@@ -2274,6 +2274,9 @@ function readAloudSpeechText(raw) {
    * mangled spaceless name; code spans are still
    * placeholdered here and spoilers already masked,
    * so neither leaks through the expansion. */
+  if (typeof richDiscordForms === "function") {
+    text = richDiscordForms(text);
+  }
   if (typeof richEmojiShortcodes === "function") {
     text = richEmojiShortcodes(text);
   }
@@ -16101,6 +16104,9 @@ function extractEntryLinks(text) {
     });
   var out = [], seen = Object.create(null);
   function add(href, label) {
+    if (typeof richDiscordForms === "function") {
+      label = richDiscordForms(label || "");
+    }
     var safe = safeRichHref(decodeRichEntities(href));
     if (!safe || seen[safe]) return;
     seen[safe] = true;
@@ -17003,6 +17009,11 @@ function codeItemLabel(item) {
  * emoji; unknown names, clock times and code spans
  * stay literal, flag_xx builds its flag and a
  * skin-tone-N after an emoji applies its modifier.
+ * Discord forms (<t:epoch:style> timestamps,
+ * <:name:id> custom emoji, <@id>/<@&id>/<#id>
+ * mentions) render as a local date/time, the emoji
+ * or honest generic mention words; invalid forms
+ * stay literal and speech speaks them.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 /* HTML entities a model emits when it copies from a web
@@ -17745,11 +17756,136 @@ function richEmojiShortcodes(text) {
     if (s.slice(i, i + 2) === "\\:") {
       out += ":"; i += 2; continue;
     }
-    if (s.charAt(i) === ":") {
+    if (s.charAt(i) === ":" &&
+        !/<[A-Za-z]?$/.test(
+          s.slice(Math.max(0, i - 2), i))) {
       var hit = richEmojiSkinToneAt(s, i, out) ||
         richEmojiAt(s, i);
       if (hit) {
         out += hit.text; i += hit.length; continue;
+      }
+    }
+    out += s.charAt(i); i++;
+  }
+  return out;
+}
+/* Discord chat forms copied into a reply:
+ * <t:epoch:style> timestamps render as a real local
+ * date/time (relative for R) through a semantic time
+ * token, <:name:id> / <a:name:id> custom emoji render
+ * as the known emoji or their :name:, and <@id>,
+ * <@&id>, <#id> mentions render as honest generic
+ * @user / @role / #channel words (the id rides the
+ * token for its tooltip, never invented names).
+ * Invalid epochs/styles and malformed forms stay
+ * literal, and shortcode expansion never mangles
+ * the inside of an angle form. */
+function richDiscordTimeText(epoch, style) {
+  var when = new Date(epoch * 1000);
+  if (style === "R") {
+    var diff = epoch - Date.now() / 1000;
+    var units = [[31557600, "year"], [2629800, "month"],
+      [604800, "week"], [86400, "day"], [3600, "hour"],
+      [60, "minute"], [1, "second"]];
+    for (var u = 0; u < units.length; u++) {
+      if (Math.abs(diff) >= units[u][0] ||
+          units[u][1] === "second") {
+        var value = Math.round(diff / units[u][0]);
+        if (!value) value = diff < 0 ? -1 : 1;
+        try {
+          return new Intl.RelativeTimeFormat(
+            undefined, { numeric: "auto" })
+            .format(value, units[u][1]);
+        } catch (e) {
+          return Math.abs(value) + " " + units[u][1] +
+            (Math.abs(value) === 1 ? "" : "s") +
+            (diff < 0 ? " ago" : " from now");
+        }
+      }
+    }
+  }
+  var opts = {
+    t: { hour: "numeric", minute: "2-digit" },
+    T: { hour: "numeric", minute: "2-digit",
+      second: "2-digit" },
+    d: { year: "numeric", month: "numeric",
+      day: "numeric" },
+    D: { year: "numeric", month: "long",
+      day: "numeric" },
+    f: { year: "numeric", month: "long",
+      day: "numeric", hour: "numeric",
+      minute: "2-digit" },
+    F: { weekday: "long", year: "numeric",
+      month: "long", day: "numeric",
+      hour: "numeric", minute: "2-digit" },
+    s: { year: "numeric", month: "numeric",
+      day: "numeric", hour: "numeric",
+      minute: "2-digit" },
+    S: { year: "numeric", month: "numeric",
+      day: "numeric", hour: "numeric",
+      minute: "2-digit", second: "2-digit" }
+  }[style] || null;
+  if (!opts) return "";
+  try {
+    return new Intl.DateTimeFormat(undefined, opts)
+      .format(when);
+  } catch (e) {
+    return when.toISOString();
+  }
+}
+function richDiscordAt(s, i) {
+  var rest = s.slice(i), m = null;
+  if ((m = rest.match(
+        /^<t:(-?[0-9]{1,12})(?::([tTdDfFRsS]))?>/))) {
+    var epoch = Number(m[1]);
+    if (epoch < -62167219200 || epoch > 253402300799) {
+      return null;
+    }
+    var style = m[2] || "f";
+    var text = richDiscordTimeText(epoch, style);
+    if (!text) return null;
+    return { length: m[0].length, token: {
+      type: "time", text: text, epoch: epoch,
+      style: style,
+      datetime: new Date(epoch * 1000).toISOString()
+    } };
+  }
+  if ((m = rest.match(
+        /^<a?:([A-Za-z0-9_]{2,32}):[0-9]{1,20}>/))) {
+    var known = richEmojiAt(":" +
+      m[1].toLowerCase() + ":", 0);
+    return { length: m[0].length, token: {
+      type: "text",
+      text: known ? known.text : ":" + m[1] + ":"
+    } };
+  }
+  if ((m = rest.match(/^<@&([0-9]{1,20})>/))) {
+    return { length: m[0].length, token: {
+      type: "mention", text: "@role",
+      kind: "role", id: m[1] } };
+  }
+  if ((m = rest.match(/^<@!?([0-9]{1,20})>/))) {
+    return { length: m[0].length, token: {
+      type: "mention", text: "@user",
+      kind: "user", id: m[1] } };
+  }
+  if ((m = rest.match(/^<#([0-9]{1,20})>/))) {
+    return { length: m[0].length, token: {
+      type: "mention", text: "#channel",
+      kind: "channel", id: m[1] } };
+  }
+  return null;
+}
+function richDiscordForms(text) {
+  var s = String(
+    text === undefined || text === null ? "" : text);
+  var out = "", i = 0;
+  while (i < s.length) {
+    if (s.charAt(i) === "<") {
+      var hit = richDiscordAt(s, i);
+      if (hit) {
+        out += hit.token.text;
+        i += hit.length; continue;
       }
     }
     out += s.charAt(i); i++;
@@ -17810,7 +17946,17 @@ function richInlineTokens(text, allowLinks) {
       out.push({ type: "footnote", num: Number(m[1]) });
       i += m[0].length; continue;
     }
-    if (rest[0] === ":") {
+    if (rest[0] === "<") {
+      var discord = richDiscordAt(s, i);
+      if (discord) {
+        flush();
+        out.push(discord.token);
+        i += discord.length; continue;
+      }
+    }
+    if (rest[0] === ":" &&
+        !/<[A-Za-z]?$/.test(
+          s.slice(Math.max(0, i - 2), i))) {
       var emojiPrev = buf || (out.length &&
         out[out.length - 1].text) || "";
       var emoji = richEmojiSkinToneAt(s, i, emojiPrev) ||
@@ -17852,10 +17998,10 @@ function richInlineTokens(text, allowLinks) {
       var linkedTitle =(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]$/.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*(?:\u200D[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*)*))(?:[\u200C\u200D])?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]+|[\u200C\r]+)$/u,function(m){return m.length>1&&/\u200C+$/.test(m)&&!/^[\u200C\r]+$/.test(m)&&!/^[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]+\u200C+$/u.test(m)&&!/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\u200C+$/,""):""}):c})(decodeRichEntities(
         linked.title)
         .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
-      linkedAlt = richEmojiShortcodes(richMaskSpoilers(
-        linkedAlt, "Spoiler"));
-      linkedTitle = richEmojiShortcodes(richMaskSpoilers(
-        linkedTitle, "Spoiler"));
+      linkedAlt = richEmojiShortcodes(richDiscordForms(richMaskSpoilers(
+        linkedAlt, "Spoiler")));
+      linkedTitle = richEmojiShortcodes(richDiscordForms(richMaskSpoilers(
+        linkedTitle, "Spoiler")));
       flush();
       if (linkedSrc && /^https:/i.test(linkedSrc) &&
           linkedHref) {
@@ -17899,10 +18045,10 @@ function richInlineTokens(text, allowLinks) {
       var imgTitle =(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]$/.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*(?:\u200D[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*)*))(?:[\u200C\u200D])?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]+|[\u200C\r]+)$/u,function(m){return m.length>1&&/\u200C+$/.test(m)&&!/^[\u200C\r]+$/.test(m)&&!/^[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]+\u200C+$/u.test(m)&&!/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\u200C+$/,""):""}):c})(decodeRichEntities(
         imgDest.title)
         .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
-      imgAlt = richEmojiShortcodes(richMaskSpoilers(
-        imgAlt, "Spoiler"));
-      imgTitle = richEmojiShortcodes(richMaskSpoilers(
-        imgTitle, "Spoiler"));
+      imgAlt = richEmojiShortcodes(richDiscordForms(richMaskSpoilers(
+        imgAlt, "Spoiler")));
+      imgTitle = richEmojiShortcodes(richDiscordForms(richMaskSpoilers(
+        imgTitle, "Spoiler")));
       flush();
       if (imgHref && /^https:/i.test(imgHref)) {
         out.push({ type: "image", href: imgHref,
@@ -17941,8 +18087,8 @@ function richInlineTokens(text, allowLinks) {
         var linkTitle =(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]$/.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*(?:\u200D[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*)*))(?:[\u200C\u200D])?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]+|[\u200C\r]+)$/u,function(m){return m.length>1&&/\u200C+$/.test(m)&&!/^[\u200C\r]+$/.test(m)&&!/^[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]+\u200C+$/u.test(m)&&!/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\u200C+$/,""):""}):c})(decodeRichEntities(
           linkDest.title)
           .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
-        linkTitle = richEmojiShortcodes(richMaskSpoilers(
-          linkTitle, "Spoiler"));
+        linkTitle = richEmojiShortcodes(richDiscordForms(richMaskSpoilers(
+          linkTitle, "Spoiler")));
         if (linkTitle) linkTok.title = linkTitle;
         out.push(linkTok);
         i += linkLab.length + linkDest.length; continue;
@@ -19149,6 +19295,21 @@ function appendRichInline(parent, tokens, prefix, codeClass,
         }
       });
       parent.appendChild(reveal);
+    } else if (t.type === "time") {
+      var tm = document.createElement("time");
+      tm.className = prefix + "time";
+      if (t.datetime) tm.dateTime = t.datetime;
+      tm.title = t.text || "";
+      tm.textContent = t.text || "";
+      parent.appendChild(tm);
+    } else if (t.type === "mention") {
+      var mn = document.createElement("span");
+      mn.className = prefix + "mention";
+      if (t.id) {
+        mn.title = (t.kind || "mention") + " " + t.id;
+      }
+      mn.textContent = t.text || "";
+      parent.appendChild(mn);
     } else if (t.type === "break") {
       parent.appendChild(
         document.createElement("br"));
