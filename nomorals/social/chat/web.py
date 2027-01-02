@@ -469,6 +469,7 @@ _CONSOLE_PAGE = """<!DOCTYPE html>
 <style>
 :root{--text-scale:1;--bg:#101418;--panel:#1d2630;--panel2:#161e27;--text:#e8edf2;--muted:#9fb0c0;--line:#33404e;--accent:#6ea8fe;--accent-soft:rgba(110,168,254,.12);--you:#2456a6;--quote-text:#c7d5e4;--warn:#e0a458;--warn-soft:rgba(224,164,88,.12);--queued:#7aa7e0;--err:#e06c5c;--mark:#ffe08a;--mark-text:#101418;color-scheme:dark}
 :root[data-theme="light"]{--bg:#f4f5f8;--panel:#ffffff;--panel2:#eceef3;--text:#171a21;--muted:#4c5566;--line:#c3cad6;--accent:#1f5fd0;--accent-soft:rgba(31,95,208,.12);--you:#c9dcfb;--quote-text:#2c3a4d;--warn:#b97a1a;--warn-soft:rgba(185,122,26,.14);--queued:#2f6db3;--err:#c22f27;--mark:#ffe08a;--mark-text:#171a21;color-scheme:light}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 body{font-family:system-ui,sans-serif;font-size:calc(16px*var(--text-scale,1));line-height:1.5;margin:0;background:var(--bg);color:var(--text)}
 #text,#search,textarea.editbox{font:inherit}
 .textsize{display:inline-flex;gap:4px;align-items:center;margin-bottom:8px;vertical-align:top}
@@ -782,7 +783,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="threadbar" hidden aria-label="Reply thread"></div>
 <div id="offlinebanner" role="alert" hidden></div>
 <div id="appupdatebanner" role="alert" hidden><span id="appupdatetext"></span> <button id="appupdatereload" type="button">Reload</button> <button id="appupdatedismiss" type="button">Later</button></div>
-<div id="log" aria-live="polite"></div>
+<div id="log"></div><div id="srannouncer" class="sr-only" role="status"></div>
 <button id="jumpnew" type="button" hidden>New messages</button>
 <div id="meta" role="status"></div>
 <button id="clear" type="button">Clear this browser</button>
@@ -16361,6 +16362,8 @@ if(done&&typeof done.catch==="function")
 done.catch(function(){});}
 catch(e){}}
 function refreshUnread(notify){
+if(typeof announceNewMessages==="function")
+announceNewMessages();
 if(unreadIsViewing())markUnreadRead();
 var count=unreadCount(transcript,unreadReadSeq,syncFloor);
 var btn=document.getElementById("jumpnew");
@@ -18825,6 +18828,56 @@ function mediaFrugalityPlan(saveData, effectiveType) {
   return {preload: "metadata", lazyImages: false};
 }
 /* media-frugality:end */
+/* sr-announce:start — pure screen-reader announcement
+ * logic, node-tested by extraction, identical in both
+ * UIs. Both UIs put aria-live="polite" on the whole
+ * transcript log, and every render rebuilds that log
+ * from scratch, so a screen reader heard the entire
+ * transcript re-announced as additions on every poll,
+ * edit or reaction render, drowning the one genuinely
+ * new message. The log is no longer a live region; a
+ * hidden announcer speaks only genuinely new Devon
+ * messages after a silent first-render baseline: never
+ * history, never the user's own sends, never edits or
+ * rebuilds of already-seen entries, never junk. */
+function srAnnouncePlan(state, entries) {
+  var ready = !!(state && state.ready === true &&
+    typeof state.seq === "number" &&
+    isFinite(state.seq) && state.seq >= 0);
+  var seen = ready ? state.seq : 0;
+  var list = Array.isArray(entries) ? entries : [];
+  var maxSeq = seen;
+  var fresh = [];
+  list.forEach(function (e) {
+    if (!e || typeof e !== "object") return;
+    if (typeof e.seq !== "number" || !isFinite(e.seq) ||
+        e.seq <= 0) return;
+    if (e.seq > maxSeq) maxSeq = e.seq;
+    if (ready && e.role === "devon" && e.seq > seen &&
+        e.deleted !== true) fresh.push(e);
+  });
+  var text = "";
+  if (fresh.length === 1) {
+    var words = typeof fresh[0].text === "string" ?
+      fresh[0].text.replace(/\s+/g, " ").trim() : "";
+    text = words ? "Devon: " + words.slice(0, 140) :
+      "Devon sent a message";
+  } else if (fresh.length > 1) {
+    text = fresh.length + " new messages from Devon";
+  }
+  return {ready: true, seq: maxSeq, text: text};
+}
+/* sr-announce:end */
+var srAnnounceState=null;
+function announceNewMessages(){
+try{var plan=srAnnouncePlan(srAnnounceState,
+typeof transcript!=="undefined"?transcript:[]);
+srAnnounceState=plan;
+if(!plan.text)return;
+var el=document.getElementById("srannouncer");
+if(el){el.textContent="";
+el.textContent=plan.text;}}
+catch(e){}}
 function devonMediaFrugality(){
 try{var c=(typeof navigator!=="undefined"&&
 navigator.connection)||null;
@@ -19601,7 +19654,7 @@ var q=cleanQuote(quote);if(q)e.quote=q;
 list.forEach(function(m,i){
 renderMedia(m,role,false,i===0?e:null,e.ts,e);});
 transcript.push(e);saveTranscript();refreshUnread(true);}
-loadTranscript();
+loadTranscript();announceNewMessages();
 transcript.forEach(renderEntry);
 wireUnread();wireOnePlay();wireMediaSession();
 var replyCancelBtn=document.getElementById("replycancel");

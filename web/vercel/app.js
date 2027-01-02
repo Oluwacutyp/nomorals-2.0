@@ -444,6 +444,61 @@ function mediaFrugalityPlan(saveData, effectiveType) {
   return {preload: "metadata", lazyImages: false};
 }
 /* media-frugality:end */
+/* sr-announce:start — pure screen-reader announcement
+ * logic, node-tested by extraction, identical in both
+ * UIs. Both UIs put aria-live="polite" on the whole
+ * transcript log, and every render rebuilds that log
+ * from scratch, so a screen reader heard the entire
+ * transcript re-announced as additions on every poll,
+ * edit or reaction render, drowning the one genuinely
+ * new message. The log is no longer a live region; a
+ * hidden announcer speaks only genuinely new Devon
+ * messages after a silent first-render baseline: never
+ * history, never the user's own sends, never edits or
+ * rebuilds of already-seen entries, never junk. */
+function srAnnouncePlan(state, entries) {
+  var ready = !!(state && state.ready === true &&
+    typeof state.seq === "number" &&
+    isFinite(state.seq) && state.seq >= 0);
+  var seen = ready ? state.seq : 0;
+  var list = Array.isArray(entries) ? entries : [];
+  var maxSeq = seen;
+  var fresh = [];
+  list.forEach(function (e) {
+    if (!e || typeof e !== "object") return;
+    if (typeof e.seq !== "number" || !isFinite(e.seq) ||
+        e.seq <= 0) return;
+    if (e.seq > maxSeq) maxSeq = e.seq;
+    if (ready && e.role === "devon" && e.seq > seen &&
+        e.deleted !== true) fresh.push(e);
+  });
+  var text = "";
+  if (fresh.length === 1) {
+    var words = typeof fresh[0].text === "string" ?
+      fresh[0].text.replace(/\s+/g, " ").trim() : "";
+    text = words ? "Devon: " + words.slice(0, 140) :
+      "Devon sent a message";
+  } else if (fresh.length > 1) {
+    text = fresh.length + " new messages from Devon";
+  }
+  return {ready: true, seq: maxSeq, text: text};
+}
+/* sr-announce:end */
+  var srAnnounceState = null;
+  function announceNewMessages() {
+    try {
+      var plan = srAnnouncePlan(srAnnounceState,
+        typeof chatTranscript !== "undefined" ?
+          chatTranscript : []);
+      srAnnounceState = plan;
+      if (!plan.text) return;
+      var el = $("chat-sr-announcer");
+      if (el) {
+        el.textContent = "";
+        el.textContent = plan.text;
+      }
+    } catch (e) { /* announcement is best-effort */ }
+  }
   function devonMediaFrugality() {
     try {
       var c = (typeof navigator !== "undefined" &&
@@ -16292,6 +16347,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     } catch (e) { /* badge is best-effort */ }
   }
   function refreshUnread(notify) {
+    announceNewMessages();
     if (unreadIsViewing()) markUnreadRead();
     var count = unreadCount(chatTranscript, unreadReadSeq,
       chatSyncFloor);
@@ -27509,6 +27565,7 @@ function viewFocusPlan(savedKey, view, keys) {
   trapModalTab($("settings-modal"));
   trapModalTab($("shortcuts-modal"));
   loadChatState();
+  announceNewMessages();
   restoreDraft();
   applyShareIn();
   growComposer();
