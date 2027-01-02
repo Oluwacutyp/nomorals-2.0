@@ -2618,6 +2618,28 @@ function boxGrowPlan(content, min, max) {
   };
 }
 /* boxgrow:end */
+/* editcancel:start — pure edit-cancel logic,
+ * node-tested by extraction, identical in both
+ * UIs. The edit box Cancel button sat beside
+ * Save edit and discarded unsaved words on one
+ * click: no confirmation, no undo, words kept
+ * nowhere, while every neighbouring loss door
+ * names the fate first. Cancel now confirms
+ * only when the box differs from its base;
+ * unchanged words cancel silently as before,
+ * and junk never confirms or blocks. */
+function editCancelPlan(text, base) {
+  if (typeof text !== "string" ||
+      typeof base !== "string" || text === base)
+    return { changed: false, confirm: "" };
+  return {
+    changed: true,
+    confirm: "Discard your unsaved edit? The " +
+      "words in the edit box will be lost and " +
+      "the original message stays as it was."
+  };
+}
+/* editcancel:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -15921,7 +15943,15 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         if (n.parentNode) n.parentNode.removeChild(n);
       });
     }
-    cancel.addEventListener("click", done);
+    cancel.addEventListener("click", function () {
+      var editState = openEditBoxes[entry.id] || {};
+      var cancelPlan = editCancelPlan(box.value,
+        typeof editState.base === "string"
+          ? editState.base : entry.text);
+      if (cancelPlan.confirm &&
+          !confirm(cancelPlan.confirm)) return;
+      done();
+    });
     save.addEventListener("click", function () {
       if (!box.value.trim()) {
         toast("Edited text cannot be empty — delete the " +
