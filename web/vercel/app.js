@@ -13476,16 +13476,29 @@ function documentDownloadName(row) {
   }
   var stem = clean(stemRaw, 200 - ext.length,
     240 - extBytes).replace(/[. ]+$/, "");
-  var firstDot = stem.indexOf(".");
-  var device = (firstDot < 0 ? stem :
-    stem.slice(0, firstDot)).replace(/[. ]+$/, "");
-  var lower = device.toLowerCase();
+  /* A padded or lookalike device name must not
+   * read as -- or trim into -- a reserved name:
+   * leading space/dot (trimmed by save dialogs),
+   * joiner/selector/filler padding, fullwidth,
+   * mathematical or circled letters. Key on the
+   * core with padding stripped and compatibility
+   * forms folded; ordinary names survive. */
+  var lead = (stem.match(
+    /^[\s.\u200c\u200d\ufe00-\ufe0f\u115f\u1160\u3164\uffa0\u2800\ufffc\u{e0100}-\u{e01ef}]+/u)
+    || [""])[0].length;
+  var rest = stem.slice(lead);
+  var firstDot = rest.indexOf(".");
+  var core = (firstDot < 0 ? rest :
+    rest.slice(0, firstDot)).replace(/[. ]+$/, "");
+  var lower = core.replace(
+    /[\u200c\u200d\ufe00-\ufe0f\u115f\u1160\u3164\uffa0\u2800\ufffc\u{e0100}-\u{e01ef}]/gu,
+    "").replace(/^[\s.]+|[\s.]+$/g, "")
+    .normalize("NFKC").toLowerCase();
   if (["con", "prn", "aux", "nul", "conin$",
         "conout$"].indexOf(lower) >= 0 ||
-      /^(com|lpt)[0-9\u00b9\u00b2\u00b3]$/
-        .test(lower)) {
-    stem = device + "_" + (firstDot < 0 ? "" :
-      stem.slice(firstDot));
+      /^(com|lpt)[0-9]$/.test(lower)) {
+    stem = stem.slice(0, lead) + core + "_" +
+      (firstDot < 0 ? "" : rest.slice(firstDot));
   }
   return (stem + ext) || "file";
 }
@@ -13759,16 +13772,29 @@ function imageDownloadName(row) {
   }
   var stem = clean(stemRaw, 200 - ext.length,
     240 - extBytes).replace(/[. ]+$/, "");
-  var firstDot = stem.indexOf(".");
-  var device = (firstDot < 0 ? stem :
-    stem.slice(0, firstDot)).replace(/[. ]+$/, "");
-  var lower = device.toLowerCase();
+  /* A padded or lookalike device name must not
+   * read as -- or trim into -- a reserved name:
+   * leading space/dot (trimmed by save dialogs),
+   * joiner/selector/filler padding, fullwidth,
+   * mathematical or circled letters. Key on the
+   * core with padding stripped and compatibility
+   * forms folded; ordinary names survive. */
+  var lead = (stem.match(
+    /^[\s.\u200c\u200d\ufe00-\ufe0f\u115f\u1160\u3164\uffa0\u2800\ufffc\u{e0100}-\u{e01ef}]+/u)
+    || [""])[0].length;
+  var rest = stem.slice(lead);
+  var firstDot = rest.indexOf(".");
+  var core = (firstDot < 0 ? rest :
+    rest.slice(0, firstDot)).replace(/[. ]+$/, "");
+  var lower = core.replace(
+    /[\u200c\u200d\ufe00-\ufe0f\u115f\u1160\u3164\uffa0\u2800\ufffc\u{e0100}-\u{e01ef}]/gu,
+    "").replace(/^[\s.]+|[\s.]+$/g, "")
+    .normalize("NFKC").toLowerCase();
   if (["con", "prn", "aux", "nul", "conin$",
         "conout$"].indexOf(lower) >= 0 ||
-      /^(com|lpt)[0-9\u00b9\u00b2\u00b3]$/
-        .test(lower)) {
-    stem = device + "_" + (firstDot < 0 ? "" :
-      stem.slice(firstDot));
+      /^(com|lpt)[0-9]$/.test(lower)) {
+    stem = stem.slice(0, lead) + core + "_" +
+      (firstDot < 0 ? "" : rest.slice(firstDot));
   }
   return (stem + ext) || "file";
 }
@@ -14042,16 +14068,29 @@ function videoDownloadName(row) {
   }
   var stem = clean(stemRaw, 200 - ext.length,
     240 - extBytes).replace(/[. ]+$/, "");
-  var firstDot = stem.indexOf(".");
-  var device = (firstDot < 0 ? stem :
-    stem.slice(0, firstDot)).replace(/[. ]+$/, "");
-  var lower = device.toLowerCase();
+  /* A padded or lookalike device name must not
+   * read as -- or trim into -- a reserved name:
+   * leading space/dot (trimmed by save dialogs),
+   * joiner/selector/filler padding, fullwidth,
+   * mathematical or circled letters. Key on the
+   * core with padding stripped and compatibility
+   * forms folded; ordinary names survive. */
+  var lead = (stem.match(
+    /^[\s.\u200c\u200d\ufe00-\ufe0f\u115f\u1160\u3164\uffa0\u2800\ufffc\u{e0100}-\u{e01ef}]+/u)
+    || [""])[0].length;
+  var rest = stem.slice(lead);
+  var firstDot = rest.indexOf(".");
+  var core = (firstDot < 0 ? rest :
+    rest.slice(0, firstDot)).replace(/[. ]+$/, "");
+  var lower = core.replace(
+    /[\u200c\u200d\ufe00-\ufe0f\u115f\u1160\u3164\uffa0\u2800\ufffc\u{e0100}-\u{e01ef}]/gu,
+    "").replace(/^[\s.]+|[\s.]+$/g, "")
+    .normalize("NFKC").toLowerCase();
   if (["con", "prn", "aux", "nul", "conin$",
         "conout$"].indexOf(lower) >= 0 ||
-      /^(com|lpt)[0-9\u00b9\u00b2\u00b3]$/
-        .test(lower)) {
-    stem = device + "_" + (firstDot < 0 ? "" :
-      stem.slice(firstDot));
+      /^(com|lpt)[0-9]$/.test(lower)) {
+    stem = stem.slice(0, lead) + core + "_" +
+      (firstDot < 0 ? "" : rest.slice(firstDot));
   }
   return (stem + ext) || "file";
 }
@@ -25045,16 +25084,29 @@ function lightboxDownloadName(m) {
   }
   var stem = clean(stemRaw, 200 - ext.length,
     240 - extBytes).replace(/[. ]+$/, "");
-  var firstDot = stem.indexOf(".");
-  var device = (firstDot < 0 ? stem :
-    stem.slice(0, firstDot)).replace(/[. ]+$/, "");
-  var lower = device.toLowerCase();
+  /* A padded or lookalike device name must not
+   * read as -- or trim into -- a reserved name:
+   * leading space/dot (trimmed by save dialogs),
+   * joiner/selector/filler padding, fullwidth,
+   * mathematical or circled letters. Key on the
+   * core with padding stripped and compatibility
+   * forms folded; ordinary names survive. */
+  var lead = (stem.match(
+    /^[\s.\u200c\u200d\ufe00-\ufe0f\u115f\u1160\u3164\uffa0\u2800\ufffc\u{e0100}-\u{e01ef}]+/u)
+    || [""])[0].length;
+  var rest = stem.slice(lead);
+  var firstDot = rest.indexOf(".");
+  var core = (firstDot < 0 ? rest :
+    rest.slice(0, firstDot)).replace(/[. ]+$/, "");
+  var lower = core.replace(
+    /[\u200c\u200d\ufe00-\ufe0f\u115f\u1160\u3164\uffa0\u2800\ufffc\u{e0100}-\u{e01ef}]/gu,
+    "").replace(/^[\s.]+|[\s.]+$/g, "")
+    .normalize("NFKC").toLowerCase();
   if (["con", "prn", "aux", "nul", "conin$",
         "conout$"].indexOf(lower) >= 0 ||
-      /^(com|lpt)[0-9\u00b9\u00b2\u00b3]$/
-        .test(lower)) {
-    stem = device + "_" + (firstDot < 0 ? "" :
-      stem.slice(firstDot));
+      /^(com|lpt)[0-9]$/.test(lower)) {
+    stem = stem.slice(0, lead) + core + "_" +
+      (firstDot < 0 ? "" : rest.slice(firstDot));
   }
   return (stem + ext) || "image";
 }
