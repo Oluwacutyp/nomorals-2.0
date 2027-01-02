@@ -2252,7 +2252,9 @@ function readAloudSpeechText(raw) {
     });
   /* A spoiler is never spoken: say one is hidden
    * and leave the words for the reader to reveal. */
-  text = text.replace(
+  text = typeof richMaskSpoilers === "function"
+    ? richMaskSpoilers(text, " Spoiler hidden. ")
+    : text.replace(
     /\\|\\|(?=[^\\s|])((?:(?!\\|\\|)[\\s\\S]){1,1000}?)\\|\\|/g,
     function (whole, inner) {
       return inner.indexOf("\\n\\n") === -1 &&
@@ -15988,7 +15990,9 @@ function extractEntryLinks(text) {
   /* Nothing inside a spoiler lists: the panel must
    * not reveal a destination or label the reader
    * has not chosen to uncover. */
-  s = s.replace(
+  s = typeof richMaskSpoilers === "function"
+    ? richMaskSpoilers(s, " ")
+    : s.replace(
     /\\|\\|(?=[^\\s|])((?:(?!\\|\\|)[\\s\\S]){1,1000}?)\\|\\|/g,
     function (whole, inner) {
       return inner.indexOf("\\n\\n") === -1 &&
@@ -17199,6 +17203,71 @@ function richHtmlImageToken(attrs) {
   return { type: "text",
     text: alt ? "Image: " + alt : "Image" };
 }
+/* Spoilers balance: ||outer ||inner|| end|| is one
+ * spoiler whose reveal still hides the inner one. A
+ * nested opener -- pipes after a space or an opening
+ * bracket, hard against a non-space -- raises the
+ * depth; any other pipe pair closes one level, so a
+ * further pipe hard against the close (a table
+ * separator) stands literal after it. Pipes inside a
+ * code span or escaped never count. Spaced logical-or,
+ * empty and unclosed forms are not spoilers. */
+function richSpoilerAt(s, i) {
+  if (s.slice(i, i + 2) !== "||") return null;
+  var first = s.charAt(i + 2);
+  if (!first || /[\\s|]/.test(first)) return null;
+  var depth = 1, j = i + 2;
+  while (j < s.length && j - i <= 4000) {
+    var ch = s.charAt(j);
+    if (ch === "\\\\" && "|`\\\\".indexOf(
+        s.charAt(j + 1)) !== -1) {
+      j += 2; continue;
+    }
+    if (ch === "`") {
+      var span = richCodeSpanAt(s, j);
+      if (span) { j += span.length; continue; }
+      var run = 0;
+      while (s.charAt(j + run) === "`") run++;
+      j += run; continue;
+    }
+    if (ch === "\\n" && s.charAt(j + 1) === "\\n") {
+      return null;
+    }
+    if (ch === "|" && s.charAt(j + 1) === "|") {
+      var prev = s.charAt(j - 1);
+      var next = s.charAt(j + 2);
+      if (next && !/[\\s|]/.test(next) &&
+          /[\\s([{>"']/.test(prev)) {
+        depth++; j += 2; continue;
+      }
+      depth--;
+      if (!depth) {
+        var inner = s.slice(i + 2, j);
+        if (!inner || /[\\s|]$/.test(inner)) return null;
+        return { inner: inner, length: j + 2 - i };
+      }
+      j += 2; continue;
+    }
+    j++;
+  }
+  return null;
+}
+function richMaskSpoilers(s, replacement) {
+  var out = "", i = 0;
+  while (i < s.length) {
+    if (s.charAt(i) === "|" &&
+        s.charAt(i + 1) === "|" &&
+        s.charAt(i - 1) !== "\\\\") {
+      var sp = richSpoilerAt(s, i);
+      if (sp) {
+        out += replacement;
+        i += sp.length; continue;
+      }
+    }
+    out += s.charAt(i); i++;
+  }
+  return out;
+}
 function richInlineTokens(text, allowLinks) {
   var s = String(text === undefined || text === null ? "" : text);
   var out = [], buf = "";
@@ -17253,10 +17322,9 @@ function richInlineTokens(text, allowLinks) {
       out.push({ type: "footnote", num: Number(m[1]) });
       i += m[0].length; continue;
     }
-    if ((m = rest.match(
-          /^\\|\\|(?=[^\\s|])((?:(?!\\|\\|)[\\s\\S]){1,1000}?)\\|\\|/)) &&
-        m[1].indexOf("\\n\\n") === -1 &&
-        !/[\\s|]$/.test(m[1])) {
+    var spoiler = rest.charAt(0) === "|"
+      ? richSpoilerAt(s, i) : null;
+    if (spoiler) {
       /* Spoiler: the words stay hidden until the
        * reader taps to reveal. Spaced logical-or
        * (a || b) and empty/unclosed forms stay
@@ -17269,12 +17337,13 @@ function richInlineTokens(text, allowLinks) {
       flush();
       if (allowLinks) {
         out.push({ type: "spoiler",
-          children: richInlineTokens(m[1], true) });
+          children: richInlineTokens(
+            spoiler.inner, true) });
       } else {
-        richInlineTokens(m[1], false).forEach(
+        richInlineTokens(spoiler.inner, false).forEach(
           function (tok) { out.push(tok); });
       }
-      i += m[0].length; continue;
+      i += spoiler.length; continue;
     }
     if (allowLinks &&
         (m = rest.match(/^\\[!\\[([^\\]\\n]*)\\]\\(\\s*(?:<([^<>\\s]+)>|((?:[^\\s()]|\\([^()\\s]*\\))+?))(?:\\s+(?:\\"[^\\"\\n]*\\"|'[^'\\n]*'))?\\s*\\)\\]\\(\\s*(?:<([^<>\\s]+)>|((?:[^\\s()]|\\([^()\\s]*\\))+))(?:\\s+(?:\\"([^\\"\\n]*)\\"|'([^'\\n]*)'|\\(([^()\\n]*)\\)))?\\s*\\)/i))) {
@@ -17626,10 +17695,10 @@ function splitTableRow(line) {
        * Same shape the inline token accepts, so
        * spaced logical-or, empty and unclosed forms
        * still split as plain pipes below. */
-      var sm = s.slice(i).match(
-        /^\\|\\|(?=[^\\s|])((?:(?!\\|\\|)[^\\n]){1,1000}?)\\|\\|/);
-      if (sm && !/[\\s|]$/.test(sm[1])) {
-        cur += sm[0]; i += sm[0].length - 1; continue;
+      var sm = richSpoilerAt(s, i);
+      if (sm) {
+        cur += s.slice(i, i + sm.length);
+        i += sm.length - 1; continue;
       }
     }
     if (ch === "|" && !codeRun) {

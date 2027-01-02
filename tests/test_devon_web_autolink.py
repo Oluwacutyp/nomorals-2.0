@@ -45,8 +45,10 @@ class AutolinkTests(unittest.TestCase):
         self.assertEqual(links[0], links[1],
                          "links-panel block must be identical")
         script = """
-const rich = JSON.parse(process.argv[1]);
-const links = JSON.parse(process.argv[2]);
+const payload = JSON.parse(
+  require("fs").readFileSync(0, "utf8"));
+const rich = payload[0];
+const links = payload[1];
 function linksOf(tokens) {
   const out = [];
   (function walk(ts) {
@@ -87,8 +89,8 @@ const out = rich.map(function (block, i) {
 console.log(JSON.stringify(out));
 """
         proc = subprocess.run(
-            ["node", "-e", script,
-             json.dumps(rich), json.dumps(links)],
+            ["node", "-e", script],
+            input=json.dumps([rich, links]),
             capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         for got in json.loads(proc.stdout):

@@ -45,7 +45,8 @@ class GfmTests(unittest.TestCase):
         self.assertEqual(blocks[0], blocks[1],
                          "pure rich-render block must be identical")
         script = """
-const blocks = JSON.parse(process.argv[1]);
+const blocks = JSON.parse(
+  require("fs").readFileSync(0, "utf8"));
 const out = blocks.map(function (block) {
   const f = new Function(block +
     ";return {parseRichInline, parseRichBlocks};")();
@@ -68,7 +69,8 @@ const out = blocks.map(function (block) {
 console.log(JSON.stringify(out));
 """
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(blocks)],
+            ["node", "-e", script],
+            input=json.dumps(blocks),
             capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         results = json.loads(proc.stdout)

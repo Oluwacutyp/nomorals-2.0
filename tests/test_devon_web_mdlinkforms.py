@@ -47,8 +47,10 @@ class MdLinkFormsTests(unittest.TestCase):
         self.assertEqual(panel[0], panel[1],
                          "links-panel block must be identical")
         script = """
-const rich = JSON.parse(process.argv[1]);
-const panel = JSON.parse(process.argv[2]);
+const payload = JSON.parse(
+  require("fs").readFileSync(0, "utf8"));
+const rich = payload[0];
+const panel = payload[1];
 const out = rich.map(function (block, idx) {
   const f = new Function(block +
     ";return {parseRichInline};")();
@@ -89,8 +91,8 @@ const out = rich.map(function (block, idx) {
 console.log(JSON.stringify(out));
 """
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(rich),
-             json.dumps(panel)],
+            ["node", "-e", script],
+            input=json.dumps([rich, panel]),
             capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         for got in json.loads(proc.stdout):

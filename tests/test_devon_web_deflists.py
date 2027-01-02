@@ -45,7 +45,8 @@ class DefListTests(unittest.TestCase):
         self.assertEqual(rich[0], rich[1],
                          "rich-render block must be identical")
         script = r"""
-const rich = JSON.parse(process.argv[1]);
+const rich = JSON.parse(
+  require("fs").readFileSync(0, "utf8"));
 const out = rich.map(function (block) {
   const f = new Function(block +
     ";return {parseRichBlocks, parseRichInline};")();
@@ -81,7 +82,8 @@ const out = rich.map(function (block) {
 console.log(JSON.stringify(out));
 """
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(rich)],
+            ["node", "-e", script],
+            input=json.dumps(rich),
             capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         for got in json.loads(proc.stdout):
