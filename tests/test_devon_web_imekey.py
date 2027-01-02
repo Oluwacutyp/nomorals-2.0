@@ -75,13 +75,13 @@ console.log(JSON.stringify({
     def test_wiring_both_uis(self):
         for source, name in ((JS, "vercel"),
                              (PY, "console")):
-            # composer, search and emoji keydown handlers
-            # all consult the pure guard
+            # composer, search, emoji and formatting
+            # keydown handlers all consult the pure guard
             self.assertEqual(
                 source.count(
                     "imeComposing(ev.isComposing, "
                     "ev.keyCode)"),
-                3, name)
+                4, name)
         # the old unguarded composer handlers are gone:
         # slash handling no longer runs first
         self.assertFalse(

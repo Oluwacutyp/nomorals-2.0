@@ -140,6 +140,12 @@
           <button id="chat-record-again" class="btn btn-ghost" type="button">Re-record</button>
         </span>
         <button class="btn btn-primary" type="submit" id="chat-send">Send</button>
+        <span role="group" aria-label="Formatting">
+          <button class="btn btn-ghost" type="button" data-format="bold" aria-label="Bold" title="Bold the selected text (Ctrl/Cmd+B)"><strong>B</strong></button>
+          <button class="btn btn-ghost" type="button" data-format="italic" aria-label="Italic" title="Italicise the selected text (Ctrl/Cmd+I)"><em>I</em></button>
+          <button class="btn btn-ghost" type="button" data-format="strike" aria-label="Strikethrough" title="Strike through the selected text"><s>S</s></button>
+          <button class="btn btn-ghost" type="button" data-format="code" aria-label="Code" title="Show the selected text as code">&lt;/&gt;</button>
+        </span>
         <button id="chat-preview-btn" class="btn btn-ghost" type="button" aria-pressed="false" aria-controls="chat-preview" title="Show how this draft will render — nothing is sent">Preview</button>
         <span id="chat-draft-status" class="field-hint" role="status"></span>
         <span id="chat-char-count" class="field-hint" role="status" hidden></span>

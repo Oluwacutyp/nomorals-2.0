@@ -825,6 +825,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="recdiscard" type="button">Discard</button>
 <button id="recagain" type="button">Re-record</button></span>
 <button id="send" type="submit">Send</button>
+<span role="group" aria-label="Formatting"><button type="button" data-format="bold" aria-label="Bold" title="Bold the selected text (Ctrl/Cmd+B)"><strong>B</strong></button><button type="button" data-format="italic" aria-label="Italic" title="Italicise the selected text (Ctrl/Cmd+I)"><em>I</em></button><button type="button" data-format="strike" aria-label="Strikethrough" title="Strike through the selected text"><s>S</s></button><button type="button" data-format="code" aria-label="Code" title="Show the selected text as code">&lt;/&gt;</button></span>
 <button id="previewbtn" type="button" aria-pressed="false" aria-controls="preview" title="Show how this draft will render — nothing is sent">Preview</button>
 <span id="draftstatus" role="status"></span><span id="charcount" role="status" hidden></span>
 <div id="preview" hidden><div id="previewlabel">Preview — not sent</div><div id="previewbody"></div></div>
@@ -3208,6 +3209,80 @@ function previewPlan(text, on) {
   return { show: true, text: text };
 }
 /* composer-preview:end */
+/* format-bar:start - pure composer formatting
+ * logic, node-tested by extraction, identical
+ * in both UIs. Replies render bold, italic,
+ * strikethrough and code and the composer can
+ * preview them, but making any of it meant
+ * typing raw markdown punctuation - on a phone
+ * keyboard ** and ~~ are buried symbol layers.
+ * formatWrapPlan wraps the selection in the
+ * markers the renderer already understands,
+ * unwraps when already wrapped (markers inside
+ * the selection or immediately outside it), and
+ * with no selection inserts the pair with the
+ * cursor between them; pressing again inside
+ * the empty pair removes it. Bold markers are
+ * never eaten as an italic wrap, a backtick
+ * selection cannot ride a code span, and junk
+ * kinds, ranges or bounds plan nothing. */
+function formatWrapPlan(text, start, end, kind) {
+  var marks = { bold: "**", italic: "*",
+    strike: "~~", code: "`" };
+  if (typeof text !== "string" ||
+      !Object.prototype.hasOwnProperty.call(
+        marks, kind) ||
+      typeof start !== "number" ||
+      typeof end !== "number" ||
+      Math.floor(start) !== start ||
+      Math.floor(end) !== end ||
+      start < 0 || end < start ||
+      end > text.length)
+    return null;
+  var m = marks[kind], n = m.length;
+  var sel = text.slice(start, end);
+  if (kind === "code" && sel.indexOf("`") >= 0 &&
+      !(sel.length > 2 && sel.charAt(0) === "`" &&
+        sel.charAt(sel.length - 1) === "`" &&
+        sel.slice(1, -1).indexOf("`") < 0))
+    return null;
+  function loneStar(at) {
+    return kind !== "italic" ||
+      (text.charAt(at - 1) !== "*" &&
+       text.charAt(at + 1) !== "*");
+  }
+  if (start === end) {
+    if (text.slice(start - n, start) === m &&
+        text.slice(start, start + n) === m &&
+        loneStar(start - n))
+      return { text: text.slice(0, start - n) +
+          text.slice(start + n),
+        start: start - n, end: start - n };
+    return { text: text.slice(0, start) + m + m +
+        text.slice(start),
+      start: start + n, end: start + n };
+  }
+  if (sel.length > 2 * n &&
+      sel.slice(0, n) === m &&
+      sel.slice(sel.length - n) === m &&
+      (kind !== "italic" ||
+       (sel.charAt(1) !== "*" &&
+        sel.charAt(sel.length - 2) !== "*")))
+    return { text: text.slice(0, start) +
+        sel.slice(n, sel.length - n) +
+        text.slice(end),
+      start: start, end: end - 2 * n };
+  if (text.slice(start - n, start) === m &&
+      text.slice(end, end + n) === m &&
+      loneStar(start - n) && loneStar(end))
+    return { text: text.slice(0, start - n) + sel +
+        text.slice(end + n),
+      start: start - n, end: end - n };
+  return { text: text.slice(0, start) + m + sel + m +
+      text.slice(end),
+    start: start + n, end: end + n };
+}
+/* format-bar:end */
 /* swipe-reply:start — pure swipe-to-reply logic,
  * node-tested by extraction, identical in both
  * UIs. Replying meant hunting the small Reply
@@ -22093,6 +22168,31 @@ var previewBtn=document.getElementById("previewbtn");
 if(previewBtn)previewBtn.addEventListener("click",function(){
 previewOn=!previewOn;refreshPreview();
 document.getElementById("text").focus();});
+function applyFormat(kind){
+var input=document.getElementById("text");
+if(!input)return;
+var plan=formatWrapPlan(input.value,
+typeof input.selectionStart==="number"
+?input.selectionStart:input.value.length,
+typeof input.selectionEnd==="number"
+?input.selectionEnd:input.value.length,kind);
+if(plan){input.value=plan.text;saveDraft();
+slashComposerWritten();}
+input.focus();
+if(plan){try{input.setSelectionRange(plan.start,plan.end);}
+catch(e){}}}
+if(document.querySelectorAll)
+Array.prototype.forEach.call(
+document.querySelectorAll("[data-format]"),function(btn){
+btn.addEventListener("click",function(){
+applyFormat(btn.getAttribute("data-format"));});});
+document.getElementById("text").addEventListener("keydown",
+function(ev){
+if(!(ev.ctrlKey||ev.metaKey)||ev.altKey||
+imeComposing(ev.isComposing, ev.keyCode))return;
+var key=String(ev.key||"").toLowerCase();
+if(key==="b"||key==="i"){ev.preventDefault();
+applyFormat(key==="b"?"bold":"italic");}});
 document.getElementById("text").addEventListener("input",function(){
 growComposer();refreshCharCount();refreshTextDir();
 saveDraft();slashUpdate();});
