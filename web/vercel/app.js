@@ -18337,19 +18337,53 @@ function richAnchorTarget(raw) {
   if (!target || /[\s#<>"'\\]/.test(target)) return "";
   return target;
 }
-/* GitHub-style heading slug: markup words only,
+/* GitHub-style heading slug: visible words only,
  * lowercased, punctuation dropped, each space a
- * hyphen ("Usage & Tips" -> "usage--tips"). */
+ * hyphen ("Usage & Tips" -> "usage--tips").  Invisible
+ * machinery never rides the slug: an abbreviation
+ * keeps its term, not its expansion; a footnote
+ * marker, a linked image's destination and a rendered
+ * emoji shortcode's name drop out, so the obvious
+ * contents-list jump (#html-guide, #title-end,
+ * #launch--day) lands.  A shortcode inside code stays
+ * literal words, as it renders. */
 function richHeadingSlug(text) {
   var s = decodeRichEntities(String(
     text === undefined || text === null ? "" : text));
-  s = s.replace(/!?\[([^\]]*)\]\([^()]*\)/g, "$1")
-    .replace(/<[^<>]*>/g, "")
-    .replace(/[`*_~]/g, "")
+  s = s.replace(
+      /\uE006([^\uE007]{1,50})\uE007[^\uE008]{0,200}\uE008/g,
+      "$1")
+    .replace(/\uE000[0-9]+\uE001/g, "")
+    .replace(/\[!\[([^\]]*)\]\([^()]*\)\]\([^()]*\)/g,
+      "$1")
+    .replace(/!?\[([^\]]*)\]\([^()]*\)/g, "$1")
+    .replace(/<[^<>]*>/g, "");
+  if (typeof richEmojiShortcodes === "function") {
+    s = s.split(/(`[^`]*`)/g).map(function (part, idx) {
+      return idx % 2 ? part : richEmojiShortcodes(part);
+    }).join("");
+  }
+  s = s.replace(/[`*_~]/g, "")
     .trim().toLowerCase()
     .replace(/[^\p{L}\p{N} _-]/gu, "")
     .replace(/ /g, "-");
   return richHtmlCap(s);
+}
+/* Duplicate heading anchors allocate GitHub-style:
+ * the first keeps the bare slug, later ones take
+ * -1, -2, ... skipping any id already taken (a
+ * "Notes 1" heading between two "Notes" headings),
+ * so a contents list copied from GitHub jumps to
+ * the heading it names and no id is minted twice. */
+function richHeadingAnchorId(anchors, base) {
+  var candidate = base, occ = 0;
+  while (Object.prototype.hasOwnProperty.call(
+      anchors, candidate)) {
+    occ += 1;
+    candidate = base + "-" + occ;
+  }
+  anchors[candidate] = 1;
+  return candidate;
 }
 /* A trailing Pandoc attribute block ({#install},
  * {.big #main}) is metadata, not heading words: it
@@ -21608,10 +21642,8 @@ function appendRichBlocks(parent, text, prefix, codeClass,
       node.className = prefix + b.type;
       if (b.type === "heading" && b.anchor && fnCtx) {
         if (!fnCtx.anchors) fnCtx.anchors = {};
-        var seenHead = fnCtx.anchors[b.anchor] || 0;
-        fnCtx.anchors[b.anchor] = seenHead + 1;
-        node.id = fnCtx.id + "-h-" + b.anchor +
-          (seenHead ? "-" + (seenHead + 1) : "");
+        node.id = fnCtx.id + "-h-" +
+          richHeadingAnchorId(fnCtx.anchors, b.anchor);
         node.tabIndex = -1;
       }
       applyTextDir(node, b.text);
