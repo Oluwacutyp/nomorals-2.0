@@ -5895,7 +5895,7 @@ function cleanDeviceLabel(raw) {
       /^\S{20,}$/.test(label)) return "";
   return label;
 }
-function cleanPresence(raw) {
+function cleanPresence(raw, now) {
   var out = [];
   if (!Array.isArray(raw)) return out;
   raw.forEach(function (entry) {
@@ -5908,6 +5908,13 @@ function cleanPresence(raw) {
       isFinite(entry.last_seen)
       ? entry.last_seen : 0;
     if (ts <= 0) return;
+    /* Out-of-window rows drop before dedupe
+     * and cap, like the server: a future row
+     * must never fill the cap or replace the
+     * honest row, then filter into emptiness. */
+    if (typeof now === "number" && isFinite(now) &&
+        (ts - now > 300 ||
+         now - ts > PRESENCE_FRESH_SECONDS)) return;
     var kept = null;
     out.forEach(function (row) {
       if (row.device === device) kept = row;
@@ -5933,7 +5940,7 @@ function cleanPresence(raw) {
 }
 function presenceRows(raw, ownDevice, now) {
   var own = cleanPlaceDevice(ownDevice);
-  return cleanPresence(raw).filter(
+  return cleanPresence(raw, now).filter(
     function (row) {
       return now - row.last_seen <=
           PRESENCE_FRESH_SECONDS &&
@@ -6004,7 +6011,7 @@ function presenceNoteText() {
  * persisted, so a closed tab can never
  * read as typing for long. */
 var OWNER_TYPING_CAP = 12;
-function cleanOwnerTyping(raw) {
+function cleanOwnerTyping(raw, now) {
   var out = [];
   if (!Array.isArray(raw)) return out;
   raw.forEach(function (entry) {
@@ -6016,6 +6023,10 @@ function cleanOwnerTyping(raw) {
     var until = typeof entry.until === "number" &&
       isFinite(entry.until) ? entry.until : 0;
     if (until <= 0) return;
+    /* Expired/far-future rows drop before
+     * dedupe and cap, like the server. */
+    if (typeof now === "number" && isFinite(now) &&
+        (until <= now || until - now > 30)) return;
     var kept = null;
     out.forEach(function (row) {
       if (row.device === device) kept = row;
@@ -6037,7 +6048,7 @@ function cleanOwnerTyping(raw) {
 }
 function ownerTypingRows(raw, ownDevice, now) {
   var own = cleanPlaceDevice(ownDevice);
-  return cleanOwnerTyping(raw).filter(
+  return cleanOwnerTyping(raw, now).filter(
     function (row) {
       return row.until > now &&
         row.until - now <= 30 &&
@@ -6078,7 +6089,7 @@ function ownerTypingNoteText() {
  * persisted, so a closed tab can never
  * read as recording for long. */
 var OWNER_RECORDING_CAP = 12;
-function cleanOwnerRecording(raw) {
+function cleanOwnerRecording(raw, now) {
   var out = [];
   if (!Array.isArray(raw)) return out;
   raw.forEach(function (entry) {
@@ -6090,6 +6101,10 @@ function cleanOwnerRecording(raw) {
     var until = typeof entry.until === "number" &&
       isFinite(entry.until) ? entry.until : 0;
     if (until <= 0) return;
+    /* Expired/far-future rows drop before
+     * dedupe and cap, like the server. */
+    if (typeof now === "number" && isFinite(now) &&
+        (until <= now || until - now > 30)) return;
     var kept = null;
     out.forEach(function (row) {
       if (row.device === device) kept = row;
@@ -6111,7 +6126,7 @@ function cleanOwnerRecording(raw) {
 }
 function ownerRecordingRows(raw, ownDevice, now) {
   var own = cleanPlaceDevice(ownDevice);
-  return cleanOwnerRecording(raw).filter(
+  return cleanOwnerRecording(raw, now).filter(
     function (row) {
       return row.until > now &&
         row.until - now <= 30 &&
@@ -6155,7 +6170,7 @@ function ownerRecordingNoteText() {
  * closed tab can never read as dictating
  * for long. */
 var OWNER_DICTATING_CAP = 12;
-function cleanOwnerDictating(raw) {
+function cleanOwnerDictating(raw, now) {
   var out = [];
   if (!Array.isArray(raw)) return out;
   raw.forEach(function (entry) {
@@ -6167,6 +6182,10 @@ function cleanOwnerDictating(raw) {
     var until = typeof entry.until === "number" &&
       isFinite(entry.until) ? entry.until : 0;
     if (until <= 0) return;
+    /* Expired/far-future rows drop before
+     * dedupe and cap, like the server. */
+    if (typeof now === "number" && isFinite(now) &&
+        (until <= now || until - now > 30)) return;
     var kept = null;
     out.forEach(function (row) {
       if (row.device === device) kept = row;
@@ -6188,7 +6207,7 @@ function cleanOwnerDictating(raw) {
 }
 function ownerDictatingRows(raw, ownDevice, now) {
   var own = cleanPlaceDevice(ownDevice);
-  return cleanOwnerDictating(raw).filter(
+  return cleanOwnerDictating(raw, now).filter(
     function (row) {
       return row.until > now &&
         row.until - now <= 30 &&
