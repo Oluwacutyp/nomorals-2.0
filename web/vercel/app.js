@@ -15363,7 +15363,8 @@ function galleryItemLabel(item) {
  * extraction, identical in both UIs. Links come only from the
  * retained transcript window in this browser (synced entries
  * included); older, cleared or aged-out messages contribute
- * nothing. Only http/https hrefs that pass safeRichHref list,
+ * nothing. Reference-style links list under their chosen
+ * label. Only http/https hrefs that pass safeRichHref list,
  * plus bare www. domains as https and bare emails as mailto —
  * javascript:, data:, credential-bearing and protocol-relative
  * forms stay literal words in the message and never list.
@@ -15376,6 +15377,7 @@ function extractEntryLinks(text) {
     .slice(0, 20000)
     .replace(/```[\s\S]*?(?:```|$)/g, " ")
     .replace(/`[^`\n]*`/g, " ");
+  s = resolveRichRefs(s);
   var out = [], seen = Object.create(null);
   function add(href, label) {
     var safe = safeRichHref(href);
@@ -15903,8 +15905,8 @@ function codeItemLabel(item) {
  * (code segments are handled before this and never reach it);
  * the raw text itself is never mutated, so search, export and
  * quotes still see exactly what Devon sent. Only http/https
- * links become links (titled, parenthesised-path and
- * angle destinations included), plus bare www. domains
+ * links become links (titled, parenthesised-path, angle
+ * and reference destinations included), plus bare www. domains
  * (https), bare emails (mailto), angle autolinks and
  * https markdown images (tap to load, never
  * auto-fetched) — javascript:, data: and friends stay
@@ -16120,8 +16122,85 @@ function parseTableAt(lines, idx) {
   return { block: { type: "table", header: header,
     align: align, rows: rows }, next: j };
 }
-function parseRichBlocks(text) {
+function resolveRichRefs(text) {
   var s = String(text === undefined || text === null ? "" : text);
+  if (s.indexOf("]:") === -1) return s;
+  var lines = s.split("\n"), defs = Object.create(null);
+  var defLine = [], i, m;
+  function norm(id) {
+    return String(id).replace(/\s+/g, " ").trim().toLowerCase();
+  }
+  for (i = 0; i < lines.length; i++) {
+    defLine.push("");
+    m = lines[i].match(/^\s{0,3}\[([^\]\n]{1,100})\]:[ \t]*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/);
+    if (!m || m[1].charAt(0) === "^") continue;
+    var href = safeRichHref(m[2] || m[3]);
+    if (!href) continue;
+    var key = norm(m[1]);
+    if (!key || defs[key]) continue;
+    defs[key] = { href: href,
+      title: (m[4] || m[5] || m[6] || "").trim().slice(0, 200) };
+    defLine[i] = key;
+  }
+  if (!Object.keys(defs).length) return s;
+  var used = Object.create(null);
+  function inline(label, def, image) {
+    var title = def.title.replace(/"/g, "");
+    return (image ? "!" : "") + "[" + label + "](" + def.href +
+      (title ? " \"" + title + "\"" : "") + ")";
+  }
+  function resolveLine(line) {
+    var spans = [];
+    var masked = line.replace(/`[^`\n]*`/g, function (whole) {
+      spans.push(whole);
+      return "\u0000" + (spans.length - 1) + "\u0000";
+    });
+    masked = masked.replace(
+      /(!?)\[([^\]\n]*)\]\[([^\]\n]*)\]/g,
+      function (whole, bang, label, id, offset, wholeLine) {
+        if (offset > 0 && wholeLine[offset - 1] === "\\") {
+          return whole;
+        }
+        if (!bang && !label) return whole;
+        var key = norm(id || label), def = defs[key];
+        if (!def) return whole;
+        if (bang && !/^https:/i.test(def.href)) return whole;
+        used[key] = true;
+        return inline(label, def, !!bang);
+      });
+    masked = masked.replace(
+      /(!?)\[([^\]\n]+)\](?![\[(])/g,
+      function (whole, bang, label, offset, wholeLine) {
+        if (offset > 0 && wholeLine[offset - 1] === "\\") {
+          return whole;
+        }
+        if (!bang && /^[xX ]$/.test(label)) return whole;
+        var key = norm(label), def = defs[key];
+        if (!def) return whole;
+        if (bang && !/^https:/i.test(def.href)) return whole;
+        used[key] = true;
+        return inline(label, def, !!bang);
+      });
+    return masked.replace(/\u0000([0-9]+)\u0000/g,
+      function (whole, idx) {
+        return spans[Number(idx)] || whole;
+      });
+  }
+  var out = [];
+  for (i = 0; i < lines.length; i++) {
+    if (!defLine[i]) out.push(resolveLine(lines[i]));
+    else out.push(null);
+  }
+  var kept = [];
+  for (i = 0; i < lines.length; i++) {
+    if (defLine[i] && used[defLine[i]]) continue;
+    kept.push(defLine[i] ? lines[i] : out[i]);
+  }
+  return kept.join("\n");
+}
+function parseRichBlocks(text) {
+  var s = resolveRichRefs(String(
+    text === undefined || text === null ? "" : text));
   var lines = s.split("\n"), out = [], i = 0;
   function isBlockStart(line) {
     return /^\s{0,3}#{1,6}\s+\S/.test(line) ||
