@@ -507,3 +507,49 @@ def test_highlights_reel_groups_by_sender(store, tmp_path):
     out = control_mediavault("reel", store=store)
     assert "Ada" in out and "Bo" in out and "clip0" in out
     assert "/mediavault resend" in out
+
+
+def test_pinned_highlight_never_expires_unpin_grace(store, tmp_path):
+    e = store.record(kind="photo", chat_key="tg:1",
+                     sender_is_owner=True, ttl_days=1,
+                     caption="keep me",
+                     file_path=_file(tmp_path, "keep.jpg", b"keep"))
+    store.set_pinned(e["id"], True)
+    store.clock[0] += 30 * 86400          # long past TTL
+    assert store.sweep() == 0              # pin exempts expiry
+    assert store.get(e["id"])["state"] == "live"
+    assert os.path.exists(e["vault_path"])
+    assert [r["id"] for r in store.highlights()] == [e["id"]]
+    # Unpinning a past-due entry must not kill it on the spot:
+    # a grace window lets the owner re-pin or resend first.
+    unpinned = store.set_pinned(e["id"], False)
+    assert unpinned["state"] == "live"
+    assert unpinned["expires_at"] > store.clock[0]
+    store.clock[0] += 8 * 86400           # grace over
+    assert store.sweep() == 1
+    assert store.get(e["id"])["state"] == "tombstone"
+
+
+def test_expiring_discovery_and_stats(store, tmp_path):
+    soon = store.record(kind="voice", chat_key="tg:1", sender="Ada",
+                        ttl_days=3, caption="soon gone",
+                        file_path=_file(tmp_path, "soon.ogg", b"s"))
+    far = store.record(kind="voice", chat_key="tg:1", sender="Ada",
+                       ttl_days=90, caption="far future",
+                       file_path=_file(tmp_path, "far.ogg", b"f"))
+    kept = store.record(kind="photo", chat_key="tg:1", sender="Bo",
+                        ttl_days=2, caption="pinned safe",
+                        file_path=_file(tmp_path, "safe.jpg", b"k"))
+    store.set_pinned(kept["id"], True)
+    rows = store.expiring(days=7)
+    assert [r["id"] for r in rows] == [soon["id"]]
+    assert far["id"] not in [r["id"] for r in rows]
+    out = control_mediavault("expiring", store=store)
+    assert "soon gone" in out and "pinned safe" not in out
+    assert f"/mediavault pin {soon['id']}" in out
+    st = store.stats()
+    assert st["pinned"] == 1 and st["expiring_7d"] == 1
+    assert "expiring" in control_mediavault("stats", store=store)
+    assert "kept" in control_mediavault(f"pin {soon['id']}",
+                                         store=store)
+    assert store.expiring(days=7) == []

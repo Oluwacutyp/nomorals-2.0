@@ -303,10 +303,16 @@ class MediaVaultStore:
                 "SELECT COUNT(*) n FROM mediavault "
                 "WHERE state='live' AND consent='pending'"
             ).fetchone()["n"]
+            pinned = conn.execute(
+                "SELECT COUNT(*) n FROM mediavault "
+                "WHERE state='live' AND pinned=1"
+            ).fetchone()["n"]
         return {"by_kind": {r["kind"]: r["n"] for r in live},
                 "bytes": sum(r["b"] for r in live),
                 "live": sum(r["n"] for r in live),
-                "tombstones": tombs, "pending_consent": pending}
+                "tombstones": tombs, "pending_consent": pending,
+                "pinned": pinned,
+                "expiring_7d": len(self.expiring(days=7))}
 
     # ── highlights + context threads ────────────────────────────
 
@@ -318,11 +324,36 @@ class MediaVaultStore:
             raise VaultRefused(
                 "that entry is a tombstone — a highlight cannot "
                 "resurrect it")
+        # A pin is a keep: pinned entries are exempt from TTL
+        # expiry (sweep/_expire_if_due skip them), so a highlight
+        # never silently tombstones. Unpinning past the original
+        # due date re-arms expiry with a 7-day grace instead of
+        # killing the entry on the spot.
+        expires = entry["expires_at"]
+        if not pinned and expires and expires <= self._now():
+            expires = self._now() + 7 * 86400
         with self._conn() as conn:
-            conn.execute("UPDATE mediavault SET pinned=? "
-                         "WHERE id=?",
-                         (1 if pinned else 0, entry["id"]))
+            conn.execute("UPDATE mediavault SET pinned=?, "
+                         "expires_at=? WHERE id=?",
+                         (1 if pinned else 0, expires,
+                          entry["id"]))
         return self.get(entry["id"])
+
+    def expiring(self, *, days: float = 7.0,
+                 limit: int = 30) -> list[dict]:
+        """Live unpinned entries due to expire within ``days``,
+        soonest first — the pin-it-before-it-goes list. Pinned
+        entries never appear: they are already kept."""
+        self.sweep()
+        horizon = self._now() + abs(days) * 86400
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM mediavault WHERE state='live' "
+                "AND pinned=0 AND expires_at>0 "
+                "AND expires_at<=? "
+                "ORDER BY expires_at ASC, rowid ASC LIMIT ?",
+                (horizon, max(1, int(limit)))).fetchall()
+        return [dict(r) for r in rows]
 
     def highlights(self, limit: int = 30) -> list[dict]:
         self.sweep()
@@ -405,7 +436,7 @@ class MediaVaultStore:
         keep = reason in ("view-once", "sender-deleted")
         with self._conn() as conn:
             conn.execute(
-                "UPDATE mediavault SET state='tombstone', "
+                "UPDATE mediavault SET state='tombstone', pinned=0, "
                 "tombstone_reason=?, vault_path='', caption='', "
                 "transcript='', deleted_at=?, sha256=?, "
                 "source_ref=? WHERE id=?",
@@ -415,7 +446,8 @@ class MediaVaultStore:
                  entry["id"]))
 
     def _expire_if_due(self, entry: dict) -> bool:
-        if (entry["state"] == "live" and entry["expires_at"]
+        if (entry["state"] == "live" and not entry.get("pinned")
+                and entry["expires_at"]
                 and entry["expires_at"] <= self._now()):
             self._tombstone(entry, "expired")
             return True
@@ -425,7 +457,8 @@ class MediaVaultStore:
         with self._conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM mediavault WHERE state='live' "
-                "AND expires_at>0 AND expires_at<=?",
+                "AND pinned=0 AND expires_at>0 "
+                "AND expires_at<=?",
                 (self._now(),)).fetchall()
         for row in rows:
             self._tombstone(dict(row), "expired")
@@ -808,7 +841,9 @@ def _usage() -> str:
         "• Highlights reel: `/mediavault highlights` · "
         "`/mediavault reel`\n"
         "• Pin / context: `/mediavault pin <id>` · "
-        "`/mediavault thread <id>`\n"
+        "`/mediavault thread <id>` (pinned = kept, never "
+        "expires)\n"
+        "• Expiring soon: `/mediavault expiring`\n"
         "• Pending consent: `/mediavault consent`\n"
         "• Vault stats: `/mediavault stats`\n"
         "Inbound media vaults itself at arrival "
@@ -971,10 +1006,29 @@ def control_mediavault(tail: str = "", context: Any = None, *,
                 return f"usage: /mediavault {verb} <id>"
             entry = s.set_pinned(rest.split()[0], verb == "pin")
             return (f"📌 [{entry['id']}] "
-                    + ("pinned to highlights." if verb == "pin"
+                    + ("pinned to highlights — kept, it will "
+                       "not expire." if verb == "pin"
                        else "unpinned from highlights.")
                     + "\n" + _line(entry)
                     + "\n• See the reel: `/mediavault reel`")
+        if verb == "expiring":
+            rows = s.expiring(days=7)
+            if not rows:
+                return ("🗄️ nothing unpinned expires in the "
+                        "next 7 days — pinned highlights are "
+                        "kept for good.\n"
+                        "• Highlights: `/mediavault highlights`")
+            lines = [f"⏳ {len(rows)} entr"
+                     + ("y expires" if len(rows) == 1
+                        else "ies expire")
+                     + " within 7 days — pin to keep:", ""]
+            for row in rows:
+                lines.append(
+                    _line(row)
+                    + f"\n   expires {_stamp(row['expires_at'])}")
+                lines.append(
+                    f"• Keep it: `/mediavault pin {row['id']}`")
+            return "\n".join(lines)
         if verb in ("highlights", "reel"):
             rows = s.highlights()
             if not rows:
@@ -1030,8 +1084,12 @@ def control_mediavault(tail: str = "", context: Any = None, *,
                 or "nothing yet"
             return (f"🗄️ MediaVault: {st['live']} live "
                     f"({kinds}), {st['bytes']} bytes, "
+                    f"{st['pinned']} pinned highlight(s) kept, "
+                    f"{st['expiring_7d']} expiring within 7 days, "
                     f"{st['pending_consent']} waiting on consent, "
-                    f"{st['tombstones']} tombstone(s) kept honest.")
+                    f"{st['tombstones']} tombstone(s) kept honest.\n"
+                    "• Pin before it goes: "
+                    "`/mediavault expiring`")
         return _usage()
     except VaultRefused as exc:
         return f"🗄️ vault refused: {exc}."
