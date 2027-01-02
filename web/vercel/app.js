@@ -21563,6 +21563,45 @@ function resolveRichRefs(text) {
     }
     return true;
   }
+  /* A footnote definition carrying a junk mailto
+   * destination renders its note literal, but the
+   * cc/to tails minted as bare mails in render and
+   * panel (audit239 residual). Park every @ inside
+   * the junk token only -- prose mail in the same
+   * note still links, a good mailto is untouched,
+   * code spans stay exact, and render, panel and
+   * speech restore the token literal. */
+  var footLine = Object.create(null),
+    dupFootLine = Object.create(null);
+  function maskJunkMailTokens(line) {
+    var spans = [];
+    var masked = richMaskCodeSpans(line, spans);
+    masked = masked.replace(
+      /mailto:[^\s<>()\[\]{}|"'`]+(?:[ \t]+[^\s<>()\[\]{}|"'`]*&(?:subject|cc|bcc|to|body)=[^\s<>()\[\]{}|"'`]+)*/gi,
+      function (tok, offset, whole) {
+        var prev = whole.charAt(offset - 1);
+        if (prev === "\\" || prev === "\uE009" ||
+            prev === "<" || prev === "(")
+          return tok;
+        var core = tok.replace(/[.,;:!?*_~]+$/, "");
+        var suffix = tok.slice(core.length);
+        if (core.indexOf("@") === -1) return tok;
+        if (typeof richMailHref === "function" &&
+            richMailHref("mailto:" + core.slice(7)))
+          return tok;
+        return core.replace(/@/g,
+          function (wholeAt, atOffset, text) {
+            var before = text.charAt(atOffset - 1);
+            return before === "\\" ||
+                before === "\uE009"
+              ? "@" : "\uE009@";
+          }) + suffix;
+      });
+    return masked.replace(/\u0000([0-9]+)\u0000/g,
+      function (whole, idx) {
+        return spans[Number(idx)] || whole;
+      });
+  }
   /* Fenced code is code: a reference or a definition
    * inside one stays exact, never rewritten in place
    * or dropped as used.  Quote markers strip before
@@ -21834,8 +21873,37 @@ function resolveRichRefs(text) {
       }
     }
   }
+  var footActive = false, footQuote = false,
+    footSeen = Object.create(null),
+    footDup = false;
+  for (i = 0; i < lines.length; i++) {
+    if (fenceLine[i]) { footActive = false; continue; }
+    var footBare = richQuoteBare(lines[i]);
+    var footM = footBare.match(
+      /^\s{0,3}\[\^([^\]\s]{1,50})\]:[ \t]+\S/);
+    if (footM) {
+      footLine[i] = true;
+      var footKey = footM[1].toLowerCase();
+      footDup = !!footSeen[footKey];
+      footSeen[footKey] = true;
+      if (footDup) dupFootLine[i] = true;
+      footActive = true;
+      footQuote = /^\s{0,3}>/.test(lines[i]);
+      continue;
+    }
+    if (!footActive) continue;
+    if (!footBare.trim()) continue;
+    if ((/^\s{0,3}>/.test(lines[i]) === footQuote) &&
+        /^(?: {4}|\t)\S/.test(footBare)) {
+      footLine[i] = true;
+      if (footDup) dupFootLine[i] = true;
+      continue;
+    }
+    footActive = false;
+  }
   if (!Object.keys(defs).length &&
-      !Object.keys(junkLine).length) return s;
+      !Object.keys(junkLine).length &&
+      !Object.keys(footLine).length) return s;
   var used = Object.create(null);
   function inline(label, def, image) {
     var title = def.title.replace(/([\\"])/g, "\\$1");
@@ -22060,6 +22128,15 @@ function resolveRichRefs(text) {
               prev === "\uE009" ? "@" : "\uE009@";
         });
     }
+    if (dupFootLine[i] && keptLine && !mailLine[i]) {
+      keptLine = keptLine.replace(/@/g,
+        function (whole, offset, text) {
+          var prev = text.charAt(offset - 1);
+          return prev === "\\" ||
+              prev === "\uE009" ? "@" : "\uE009@";
+        });
+    } else if (footLine[i] && keptLine && !mailLine[i])
+      keptLine = maskJunkMailTokens(keptLine);
     kept.push(keptLine);
   }
   return kept.join("\n");
