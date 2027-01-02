@@ -459,6 +459,12 @@ _CONSOLE_PAGE = """<!DOCTYPE html>
 <title>Devon — Web Console</title>
 <meta name="theme-color" content="#101418">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%236a45f5'/%3E%3Ctext x='32' y='44' font-family='sans-serif' font-size='36' font-weight='700' fill='white' text-anchor='middle'%3ED%3C/text%3E%3C/svg%3E">
+<link rel="manifest" href="/console/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/console/icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Devon">
 <script data-theme-boot>(function(){try{var c=localStorage.getItem("devon.theme.v1");if(c!=="light"&&c!=="dark")c="auto";var d=c==="dark"||(c==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.style.colorScheme=d?"dark":"light";var tc=document.querySelector('meta[name="theme-color"]');if(tc)tc.content=d?"#101418":"#f4f5f8";var ts=localStorage.getItem("devon.textsize.v1");var sc={small:"0.9",default:"1",large:"1.15",xlarge:"1.3"};if(!sc[ts])ts="default";document.documentElement.dataset.textsize=ts;document.documentElement.style.setProperty("--text-scale",sc[ts]);}catch(e){document.documentElement.dataset.theme="dark";document.documentElement.dataset.textsize="default";}})();</script>
 <style>
 :root{--text-scale:1;--bg:#101418;--panel:#1d2630;--panel2:#161e27;--text:#e8edf2;--muted:#9fb0c0;--line:#33404e;--accent:#6ea8fe;--accent-soft:rgba(110,168,254,.12);--you:#2456a6;--quote-text:#c7d5e4;--warn:#e0a458;--warn-soft:rgba(224,164,88,.12);--queued:#7aa7e0;--err:#e06c5c;--mark:#ffe08a;--mark-text:#101418;color-scheme:dark}
@@ -21865,6 +21871,144 @@ poll();setInterval(poll,1500);
 </script></body></html>
 """
 
+# Installable-app manifest + icons (audit99): secret-free, served
+# without the owner token because the browser fetches them on its
+# own. The icon bytes are the same PNGs the Vercel UI ships as
+# icon-192.png / icon-512.png (purple D mark, maskable-safe).
+_CONSOLE_MANIFEST = '{"name": "Devon — Web Console", "short_name": "Devon", "description": "Talk to Devon from the web console — the same runtime, memory, settings and slash commands as chat.", "start_url": "/console", "scope": "/console", "display": "standalone", "background_color": "#101418", "theme_color": "#101418", "icons": [{"src": "/console/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"}, {"src": "/console/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}'
+_ICON_192_PNG = base64.b64decode(
+    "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"
+    "EJLqdz6pNw9wjTQAAAAAAElFTkSuQmCC")
+_ICON_512_PNG = base64.b64decode(
+    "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"
+    "duuhHzWbDSsDAYB8qNfCz37UvO87rVqvy/0IAOTDjq7koR+2fv5frZo7vQgA5MSG1fED32s9"
+    "8UCrZYYnAgB50G6FhY+1597TWvxk24s8EQDIyyn/Y/e05t3f3rXDgR8BgBzo2pwseLT9xIOt"
+    "VUvM60QAIAc2rYvnP9J+Zm579VLHfQQABrpmPSxb2F78VPvZJ+KNaxz3EQAY0HbvSlYujpcv"
+    "jJctaq9eGreaVgkCAAP3iL9+RbJuWbzm+XjV0vaW9YnJPAgADEC9O5PN65KNa+ONa5KNa+IX"
+    "VsZdmx3vEQAYQPp2J9u3JF2bk65NSdemZNvGeMuGZMv6xLsZEADIsCQJu3clvTtD786kd2fS"
+    "0530bE92die7usOObUn3trh7a9Los54QAPh/Okbv+T0JSRLiOCRxaLeTuB3idmi3Q7sVWq2k"
+    "1QjtVmg1Q7ORNBuhUQ/N+p4/1GtJvRb6akl9d+irJbXeUNuV1HqT2q5Q63WZHkIIIbp8Zq+1"
+    "AJBDBasAQAAAEAAABAAAAQBAAAAQAAAEAAABAEAAABAAAAQAAAEAQAAAEAAABAAAAQBAAAAQ"
+    "AAAEAAABAEAAABAAAAQAQAAAEAAABAAAAQBAAAAQAAAEAAABAEAAABAAAAQAAAEAQAAAEAAA"
+    "BAAAAQBAAAAQAAAEAAABAEAAABAAAAQAQAAAEAAABAAAAQBAAAAQAAAEAAABAEAAABAAAAQA"
+    "AAEAQAAAEAAABAAAAQBAAAAQAAAEAAABAEAAABAAAAQAAAEAEAAABAAAAQBAAAAQAAAEAAAB"
+    "AEAAABAAAAQAAAEAQAAAEAAABAAAAQBAAAAQAAAEAAABAEAAABAAAAQAAAEAEAAABAAAAQBA"
+    "AAAQAAAEAAABAEAAABAAAAQAAAEAQAAAEAAABAAAAQBAAAAQAAAEAAABAEAAABAAAAQAAAEA"
+    "QAAABAAAAQBAAAAQAAAEAAABAEAAABAAAAQAAAEAQAAAEAAABAAAAQBAAAAQAAAEAAABAEAA"
+    "ABAAAAQAAAEAQAAABAAAAQBAAAAQAAAEAAABAEAAABAAAAQAAAEAQAAAEAAABAAAAQBAAAD4"
+    "s/kfMP6+uHgKTwQAAAAASUVORK5CYII=")
+
 # Secret-free service worker for progressive media: the media element
 # issues its own Range requests, which cannot carry a header, so this
 # worker (registered by the console page, token held in worker memory
@@ -23854,7 +23998,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             "Content-Security-Policy",
             "default-src 'none'; script-src 'unsafe-inline'; "
             "style-src 'unsafe-inline'; connect-src 'self'; "
-            "worker-src 'self'; "
+            "worker-src 'self'; manifest-src 'self'; "
             "img-src blob: 'self'; media-src blob: 'self'; "
             "base-uri 'none'; form-action 'self'; "
             "frame-ancestors 'none'")
@@ -25018,7 +25162,10 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         refusal = self._host_refusal()
         if refusal is None and path not in (
                 "", "/console", "/health",
-                "/console/media-sw.js"):
+                "/console/media-sw.js",
+                "/console/manifest.webmanifest",
+                "/console/icon-192.png",
+                "/console/icon-512.png"):
             refusal = self._cross_site_refusal()
         if refusal is not None:
             self._send_json(403, refusal)
@@ -25047,6 +25194,33 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Service-Worker-Allowed", "/")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self._close_header()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path in ("/console/manifest.webmanifest",
+                    "/console/icon-192.png",
+                    "/console/icon-512.png"):
+            # Secret-free install assets; the browser
+            # fetches the manifest and icons without
+            # the owner token, so these stay public
+            # like the page and the worker script.
+            if path.endswith(".webmanifest"):
+                body = _CONSOLE_MANIFEST.encode()
+                ctype = "application/manifest+json"
+            elif path.endswith("192.png"):
+                body = _ICON_192_PNG
+                ctype = "image/png"
+            else:
+                body = _ICON_512_PNG
+                ctype = "image/png"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header(
+                "Cache-Control", "public, max-age=86400")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self._close_header()
