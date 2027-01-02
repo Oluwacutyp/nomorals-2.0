@@ -16884,13 +16884,17 @@ function extractEntryLinks(text) {
     }
     s = linkedOut;
   } else s = s.replace(
-    /\[!\[([^\]\n]*)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+?))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/gi,
+    /\[!\[([^\]\n]*)\]\(\s*(?:<([^<>\n]+)>|((?:[^\s()]|\([^()\s]*\))+?))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)\]\(\s*(?:<([^<>\n]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/gi,
     function (whole, alt, angleSrc, src,
         angleHref, href) {
-      var dest = safeRichHref(
-        decodeRichEntities(angleHref || href));
-      var img = safeRichHref(
-        decodeRichEntities(angleSrc || src));
+      var dest = safeRichHref(decodeRichEntities(
+        typeof richAngleDest === "function"
+          ? richAngleDest(angleHref || href)
+          : (angleHref || href)));
+      var img = safeRichHref(decodeRichEntities(
+        typeof richAngleDest === "function"
+          ? richAngleDest(angleSrc || src)
+          : (angleSrc || src)));
       if (dest) add(dest, alt);
       else if (img && /^https:/i.test(img)) {
         add(img, alt);
@@ -16964,10 +16968,12 @@ function extractEntryLinks(text) {
     }
     masked = mdOut;
   } else {
-    var md = /\[([^\]\n]+)\]\(\s*(?:<(https?:\/\/[^<>\s]+)>|(https?:\/\/(?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/gi;
+    var md = /\[([^\]\n]+)\]\(\s*(?:<(https?:\/\/[^<>\n]+)>|(https?:\/\/(?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/gi;
     masked = s.replace(md, function (whole, label,
         angleHref, href) {
-      add(angleHref || href, label);
+      add(typeof richAngleDest === "function"
+        ? richAngleDest(angleHref || href)
+        : (angleHref || href), label);
       return " ";
     });
   }
@@ -18387,9 +18393,12 @@ function richHeadingSlug(text) {
       /\uE006([^\uE007]{1,50})\uE007[^\uE008]{0,200}\uE008/g,
       "$1")
     .replace(/\uE000[0-9]+\uE001/g, "")
-    .replace(/\[!\[([^\]]*)\]\([^()]*\)\]\([^()]*\)/g,
+    .replace(
+      /\[!\[([^\]]*)\]\((?:<[^<>]*>[^()]*|[^()]*)\)\]\((?:<[^<>]*>[^()]*|[^()]*)\)/g,
       "$1")
-    .replace(/!?\[([^\]]*)\]\([^()]*\)/g, "$1")
+    .replace(
+      /!?\[([^\]]*)\]\((?:<[^<>]*>[^()]*|[^()]*)\)/g,
+      "$1")
     .replace(/<[^<>]*>/g, "");
   if (typeof richEmojiShortcodes === "function") {
     /* Expand shortcodes outside code spans only; a
@@ -18973,12 +18982,26 @@ function richBracketLabelAt(s, i) {
   }
   return null;
 }
+/* An angle-bracket destination is the form whose
+ * whole point is spaces inside the address
+ * ("[docs](<https://example.com/my file.pdf>)"):
+ * spaces, tabs and a soft line break percent-encode
+ * so the href tapped, listed and spoken is the whole
+ * address, never a truncated autolink. */
+function richAngleDest(raw) {
+  return String(raw === undefined || raw === null
+    ? "" : raw)
+    .replace(/ /g, "%20").replace(/\t/g, "%09")
+    .replace(/\r\n|\r|\n/g, "%0A")
+    .replace(/"/g, "%22").replace(/'/g, "%27")
+    .replace(/\\/g, "%5C");
+}
 function richLinkDestAt(s, i) {
   if (s.charAt(i) !== "(") return null;
   var m = s.slice(i).match(
-    /^\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/);
+    /^\(\s*(?:<((?:[^<>\n]|\n(?![ \t]*\n))+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/);
   if (!m) return null;
-  return { href: m[1] || m[2],
+  return { href: m[1] ? richAngleDest(m[1]) : m[2],
     title: m[3] || m[4] || m[5] || "",
     length: m[0].length };
 }
@@ -20270,7 +20293,7 @@ function resolveRichRefs(text) {
     m = defLab && defLab.label.length >= 1 &&
         defLab.label.length <= 100
       ? defText.slice(defIndent + defLab.length).match(
-        /^:[ \t]*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/)
+        /^:[ \t]*(?:<([^<>\n]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/)
       : null;
     var wrapIdx = -1;
     if (!m && defLab && defLab.label.length >= 1 &&
@@ -20281,11 +20304,12 @@ function resolveRichRefs(text) {
           defText.slice(defIndent + defLab.length)) &&
         i + 1 < lines.length) {
       m = lines[i + 1].match(
-        /^[ \t]{0,3}(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/);
+        /^[ \t]{0,3}(?:<([^<>\n]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/);
       if (m) wrapIdx = i + 1;
     }
     if (!m || defLab.label.charAt(0) === "^") continue;
-    var href = safeRichHref(m[1] || m[2]);
+    var href = safeRichHref(
+      richAngleDest(m[1] || m[2]));
     if (!href) {
       var refAnchor = richAnchorTarget(m[1] || m[2]);
       if (refAnchor) href = "#" + refAnchor;
