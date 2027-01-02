@@ -17860,9 +17860,65 @@ function codeFenceInfo(info) {
     /* Attached highlight: python{1,3} is python. */
     lang = codeLang(first.replace(/\{[\d\s,-]*\}$/, ""));
   }
+  /* A fence naming only its file (```src/app.py,
+   * ```app.py, ```.gitignore) carries that name as
+   * the title with the extension as the language,
+   * exactly as the same name after a language
+   * already does; without this the path form lost
+   * the filename whole (plain "code" header, panel
+   * search blind) and the bare form mislabelled
+   * the filename as the language. A dotted
+   * language name (node.js, python3.11) and a
+   * plain language stay languages. */
+  var fileFirst = first.replace(/\{[\d\s,-]*\}$/, "");
+  var fileBase = fileFirst.split(/[\\/]/).pop();
+  var fileExtMatch = fileBase.match(
+    /\.([A-Za-z][A-Za-z0-9]{0,11})$/);
+  var fileExt = fileExtMatch
+    ? fileExtMatch[1].toLowerCase() : "";
+  var knownExt = (" py js mjs cjs ts tsx jsx json " +
+    "jsonc html htm css scss less sh bash zsh fish " +
+    "ps1 bat cmd rb rs go java c h cpp cxx hpp cs " +
+    "php swift kt kts scala pl pm lua r sql yaml " +
+    "yml toml ini cfg conf md markdown txt csv xml " +
+    "svg vue svelte astro ex exs erl hs ml clj " +
+    "dart groovy tf proto graphql ").indexOf(
+      " " + fileExt + " ") !== -1;
+  var dotfile = /^\.(?:gitignore|dockerignore|env|npmrc|editorconfig|gitattributes)$/
+    .test(fileBase);
+  var fileTitle = "";
+  if (/^[A-Za-z0-9._~+@%\/\\-]+$/.test(fileFirst) &&
+      fileBase && fileBase !== "." &&
+      fileBase !== ".." &&
+      !/^node\.js$/i.test(fileBase) &&
+      ((/[\\/]/.test(fileFirst) &&
+        (fileExt || dotfile ||
+         /^(?:dockerfile|makefile|readme|license)$/i
+           .test(fileBase))) ||
+       dotfile ||
+       (knownExt &&
+        fileBase.slice(0, fileBase.length -
+          fileExt.length - 1).length > 0))) {
+    fileTitle = codeTitleClean(fileFirst);
+  }
   if (keyed) {
-    return withMeta({ lang: lang,
+    return withMeta({
+      lang: fileTitle ? codeLang(fileExt) : lang,
       title: codeTitleClean(keyed[1]) });
+  }
+  if (fileTitle) {
+    var fileRest = s.slice(first.length).trim();
+    var metaOnly = !fileRest || fileRest.split(/\s+/)
+      .every(function (tok) {
+        return /^(?:\{[\d\s,-]*\}|showLineNumbers|lineNumbers|numberLines|line-numbers|linenos)(?:=\S+)?$/i
+          .test(tok) ||
+          /^(?:hl_lines|hl-lines|highlightLines|highlight-lines|highlight|startLine|startFrom|start_line|linenums)=\S+$/i
+            .test(tok);
+      });
+    if (metaOnly) {
+      return withMeta({ lang: codeLang(fileExt),
+        title: fileTitle });
+    }
   }
   var colon = s.match(
     /^([A-Za-z0-9][A-Za-z0-9_+#.-]{0,31}):(\S[\s\S]*)$/);
