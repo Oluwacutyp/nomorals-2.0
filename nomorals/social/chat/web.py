@@ -18338,11 +18338,44 @@ function richAnchorTarget(raw) {
  * marker, a linked image's destination and a rendered
  * emoji shortcode's name drop out, so the obvious
  * contents-list jump (#html-guide, #title-end,
- * #launch--day) lands.  A shortcode inside code stays
- * literal words, as it renders. */
+ * #launch--day) lands.  A spoiler drops out whole --
+ * its hidden words never ride the anchor id where
+ * they could be read without tapping reveal -- while
+ * pipes inside a code span, escaped, unclosed or
+ * logical-or stay literal, as they render.  A
+ * shortcode inside code stays literal words at any
+ * tick run, and a wrapped setext or tabbed heading
+ * joins its words with a hyphen. */
 function richHeadingSlug(text) {
-  var s = decodeRichEntities(String(
-    text === undefined || text === null ? "" : text));
+  var raw = String(
+    text === undefined || text === null ? "" : text);
+  /* Drop spoilers before entity decoding, scanning
+   * past code spans and escapes exactly as the
+   * inline parser does, so only a real spoiler's
+   * hidden words leave the slug. */
+  var s = "", i = 0;
+  while (i < raw.length) {
+    var ch = raw.charAt(i);
+    if (ch === "\\\\" && i + 1 < raw.length &&
+        /[!-\\/:-@\\[-`{-~]/.test(raw.charAt(i + 1))) {
+      s += raw.slice(i, i + 2); i += 2; continue;
+    }
+    if (ch === "`" &&
+        typeof richCodeSpanAt === "function") {
+      var span = richCodeSpanAt(raw, i);
+      if (span) {
+        s += raw.slice(i, i + span.length);
+        i += span.length; continue;
+      }
+    }
+    if (ch === "|" && raw.charAt(i + 1) === "|" &&
+        typeof richSpoilerAt === "function") {
+      var spoiler = richSpoilerAt(raw, i);
+      if (spoiler) { i += spoiler.length; continue; }
+    }
+    s += ch; i++;
+  }
+  s = decodeRichEntities(s).replace(/[\\t\\r\\n]/g, " ");
   s = s.replace(
       /\\uE006([^\\uE007]{1,50})\\uE007[^\\uE008]{0,200}\\uE008/g,
       "$1")
@@ -18352,9 +18385,22 @@ function richHeadingSlug(text) {
     .replace(/!?\\[([^\\]]*)\\]\\([^()]*\\)/g, "$1")
     .replace(/<[^<>]*>/g, "");
   if (typeof richEmojiShortcodes === "function") {
-    s = s.split(/(`[^`]*`)/g).map(function (part, idx) {
-      return idx % 2 ? part : richEmojiShortcodes(part);
-    }).join("");
+    /* Expand shortcodes outside code spans only; a
+     * multi-tick span can hold a tick and a shortcode
+     * that both render literally. */
+    var out = "", j = 0, plain = "";
+    while (j < s.length) {
+      var code = s.charAt(j) === "`" &&
+        typeof richCodeSpanAt === "function"
+        ? richCodeSpanAt(s, j) : null;
+      if (code) {
+        out += richEmojiShortcodes(plain) +
+          s.slice(j, j + code.length);
+        plain = ""; j += code.length; continue;
+      }
+      plain += s.charAt(j); j++;
+    }
+    s = out + richEmojiShortcodes(plain);
   }
   s = s.replace(/[`*_~]/g, "")
     .trim().toLowerCase()
