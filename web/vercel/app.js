@@ -10264,7 +10264,7 @@ function cleanOutboxItem(raw) {
     client_id: raw.client_id,
     label: String(raw.label || payload.text).slice(0, 20000),
     attempts: isFinite(raw.attempts)
-      ? Math.max(0, Math.min(9007199254740991,
+      ? Math.max(0, Math.min(1000000000000000,
           Math.floor(raw.attempts) || 0)) : 0,
     queued_ts: typeof raw.queued_ts === "number" &&
       isFinite(raw.queued_ts) && raw.queued_ts > 0 &&
@@ -10715,7 +10715,7 @@ function cleanSyncedOutboxItem(raw) {
   var item = { client_id: raw.client_id,
     preview: raw.preview,
     attempts: isFinite(raw.attempts)
-      ? Math.max(0, Math.min(9007199254740991,
+      ? Math.max(0, Math.min(1000000000000000,
           Math.floor(raw.attempts) || 0)) : 0,
     queued_ts: typeof raw.queued_ts === "number" &&
       isFinite(raw.queued_ts) && raw.queued_ts > 0 &&

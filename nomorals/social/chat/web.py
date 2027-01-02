@@ -10562,7 +10562,7 @@ function cleanOutboxItem(raw) {
     client_id: raw.client_id,
     label: String(raw.label || payload.text).slice(0, 20000),
     attempts: isFinite(raw.attempts)
-      ? Math.max(0, Math.min(9007199254740991,
+      ? Math.max(0, Math.min(1000000000000000,
           Math.floor(raw.attempts) || 0)) : 0,
     queued_ts: typeof raw.queued_ts === "number" &&
       isFinite(raw.queued_ts) && raw.queued_ts > 0 &&
@@ -11013,7 +11013,7 @@ function cleanSyncedOutboxItem(raw) {
   var item = { client_id: raw.client_id,
     preview: raw.preview,
     attempts: isFinite(raw.attempts)
-      ? Math.max(0, Math.min(9007199254740991,
+      ? Math.max(0, Math.min(1000000000000000,
           Math.floor(raw.attempts) || 0)) : 0,
     queued_ts: typeof raw.queued_ts === "number" &&
       isFinite(raw.queued_ts) && raw.queued_ts > 0 &&
@@ -23123,6 +23123,24 @@ def _clean_persisted_ts(raw: Any) -> float:
     return ts if 0 <= ts < 4102444800 else 0.0
 
 
+def _clean_past_ts(raw: Any) -> float:
+    """A server-stamped persisted time, or 0.0.
+
+    Mark/place/outbox times are stamped when the
+    event happens, so a far-future value (the
+    2100 bound loaded unhealed) is corrupt, never
+    honest: a future saved_ts topped the
+    newest-first saved list forever, a future
+    current-place ts never read fresh elsewhere
+    and re-recording the same place kept it.
+    Past the presence clock-skew allowance the
+    time reads as unknown (0.0); honest recent
+    times stand. Scheduled/reminder times are
+    legitimately future and do not use this."""
+    ts = _clean_persisted_ts(raw)
+    return ts if ts <= time.time() + 300 else 0.0
+
+
 def _clean_route_ts(raw: Any) -> float | None:
     """A route timestamp as float, or None.
 
@@ -23312,14 +23330,22 @@ def _clean_synced_outbox_item(
     item: dict[str, Any] = {
         "client_id": client_id,
         "preview": preview,
-        "attempts": attempts if isinstance(
-            attempts, int) and not isinstance(
-            attempts, bool) and
-            0 <= attempts <= 9007199254740991 else 0,
+        # Attempts increments per retry; at the
+        # safe-int ceiling the next increment
+        # crossed it and reload reset the count
+        # (backoff hammer). Clamp to the counter
+        # ceiling no honest retry count approaches.
+        "attempts": min(
+            attempts, _PERSISTED_COUNTER_CEILING)
+        if isinstance(attempts, int) and not
+        isinstance(attempts, bool) and
+        0 <= attempts <= 9007199254740991 else 0,
         "queued_ts": float(queued_ts) if isinstance(
             queued_ts, (int, float)) and not isinstance(
             queued_ts, bool) and
-            0 < queued_ts < 4102444800000 else 0,
+            0 < queued_ts < 4102444800000 and
+            queued_ts <= (time.time() + 300) * 1000
+        else 0,
         "reply": raw.get("reply") is True}
     device = raw.get("device")
     if isinstance(device, str) and \
@@ -23409,9 +23435,7 @@ def _clean_synced_undelivered_item(
         "client_id": client_id,
         "text": text,
         "truncated": raw.get("truncated") is True,
-        "ts": float(ts) if isinstance(
-            ts, (int, float)) and not isinstance(
-            ts, bool) and 0 < ts < 4102444800 else 0,
+        "ts": _clean_past_ts(ts),
         "reply": raw.get("reply") is True}
     quote_id = raw.get("quote_id")
     if isinstance(quote_id, str) and \
@@ -23606,7 +23630,9 @@ _PLACE_DEVICE_RE = re.compile(
     r"^[A-Za-z0-9_-]{8,64}$")
 
 def _clean_current_place(
-        raw: Any) -> dict[str, Any] | None:
+        raw: Any,
+        now: float | None = None,
+) -> dict[str, Any] | None:
     """A synced current-place record, or None.
 
     Canonical search-free hash (same grammar as
@@ -23626,7 +23652,9 @@ def _clean_current_place(
             not _PLACE_DEVICE_RE.match(device) or \
             not isinstance(ts, (int, float)) or \
             isinstance(ts, bool) or \
-            not (0 < ts < 4102444800):
+            not (0 < ts < 4102444800) or (
+                now is not None and
+                float(ts) - now > 300):
         return None
     return {"hash": clean_hash,
             "device": device, "ts": float(ts)}
@@ -26955,7 +26983,7 @@ class WebAdapter(ChatAdapter):
                 pin_record: dict[str, Any] = {
                     "id": pin_id,
                     "seq": pin_seq,
-                    "pinned_ts": _clean_persisted_ts(
+                    "pinned_ts": _clean_past_ts(
                         raw_pin.get("pinned_ts"))}
                 pin_device = raw_pin.get("device")
                 if isinstance(pin_device, str) and \
@@ -26982,7 +27010,7 @@ class WebAdapter(ChatAdapter):
                 saved_record: dict[str, Any] = {
                     "id": saved_id,
                     "seq": saved_seq,
-                    "saved_ts": _clean_persisted_ts(
+                    "saved_ts": _clean_past_ts(
                         raw_item.get("saved_ts"))}
                 saved_device = raw_item.get("device")
                 if isinstance(saved_device, str) and \
@@ -27005,7 +27033,7 @@ class WebAdapter(ChatAdapter):
                 seen_favourites.add(fav_hash)
                 favourites.append({
                     "hash": fav_hash,
-                    "pinned_ts": _clean_persisted_ts(
+                    "pinned_ts": _clean_past_ts(
                         raw_item.get("pinned_ts"))})
         self._favourites = favourites[
             :_MAX_FAVOURITES or 12]
@@ -27024,12 +27052,13 @@ class WebAdapter(ChatAdapter):
                 seen_recents.add(recent_hash)
                 recents.append({
                     "hash": recent_hash,
-                    "visited_ts": _clean_persisted_ts(
+                    "visited_ts": _clean_past_ts(
                         raw_item.get("visited_ts"))})
         self._recents = recents[:_MAX_RECENTS or 8]
         self._current_place = \
             _clean_current_place(
-                parsed.get("current_place"))
+                parsed.get("current_place"),
+                now=time.time())
         self._presence = _clean_presence(
             parsed.get("presence"),
             now=time.time())
@@ -27047,7 +27076,7 @@ class WebAdapter(ChatAdapter):
                 seen_emoji.add(emoji)
                 emoji_recents.append({
                     "emoji": emoji,
-                    "picked_ts": _clean_persisted_ts(
+                    "picked_ts": _clean_past_ts(
                         raw_item.get("picked_ts"))})
         self._emoji_recents = emoji_recents[
             :_MAX_EMOJI_RECENTS or 16]
@@ -27095,7 +27124,7 @@ class WebAdapter(ChatAdapter):
                 reaction_record: dict[str, Any] = {
                     "id": react_id, "seq": react_seq,
                     "emoji": emoji,
-                    "reacted_ts": _clean_persisted_ts(
+                    "reacted_ts": _clean_past_ts(
                         raw_reaction.get("reacted_ts"))}
                 react_device = raw_reaction.get("device")
                 if isinstance(react_device, str) and \
@@ -27125,7 +27154,7 @@ class WebAdapter(ChatAdapter):
                 rec: dict[str, Any] = {
                     "client_id": cid, "entry_id": entry_id,
                     "seq": rec_seq,
-                    "ts": _clean_persisted_ts(
+                    "ts": _clean_past_ts(
                         raw_rec.get("ts"))}
                 atts = _clean_media_list(
                     raw_rec.get("attachments"))
@@ -27227,6 +27256,45 @@ class WebAdapter(ChatAdapter):
         self._transcript_epoch = epoch if \
             epoch <= _PERSISTED_COUNTER_CEILING \
             else 0
+        # Future server-stamped times / ceiling
+        # attempts healed above must not leave the
+        # corrupt values in the store until the
+        # next persist.
+        _now = time.time()
+        def _future_raw(value: Any, scale: float = 1.0) -> bool:
+            return isinstance(value, (int, float)) and \
+                not isinstance(value, bool) and \
+                float(value) > (_now + 300) * scale
+        _ts_fields = (
+            ("pins", "pinned_ts"), ("saved", "saved_ts"),
+            ("favourites", "pinned_ts"),
+            ("recents", "visited_ts"),
+            ("emoji_recents", "picked_ts"),
+            ("reactions", "reacted_ts"),
+            ("delivered", "ts"),
+            ("undelivered_items", "ts"))
+        for _key, _field in _ts_fields:
+            _rows = parsed.get(_key)
+            if isinstance(_rows, list) and any(
+                    isinstance(r, dict) and
+                    _future_raw(r.get(_field))
+                    for r in _rows):
+                seq_healed = True
+        _place = parsed.get("current_place")
+        if isinstance(_place, dict) and \
+                _future_raw(_place.get("ts")):
+            seq_healed = True
+        _outbox = parsed.get("outbox_items")
+        if isinstance(_outbox, list) and any(
+                isinstance(r, dict) and (
+                    _future_raw(r.get("queued_ts"), 1000.0)
+                    or (isinstance(r.get("attempts"), int)
+                        and not isinstance(
+                            r.get("attempts"), bool)
+                        and r["attempts"] >
+                        _PERSISTED_COUNTER_CEILING))
+                for r in _outbox):
+            seq_healed = True
         draft_before = json.dumps(
             self._composer_draft, sort_keys=True)
         trimmed = self._trim_transcript_locked()
@@ -29335,7 +29403,7 @@ class WebAdapter(ChatAdapter):
         """Synced current place, or None while
         unset. Lock held."""
         clean = _clean_current_place(
-            self._current_place)
+            self._current_place, now=time.time())
         return dict(clean) if clean else None
 
     def set_current_place(
@@ -29379,7 +29447,7 @@ class WebAdapter(ChatAdapter):
                              "or a pending send; "
                              "nothing was changed"}
             current = _clean_current_place(
-                self._current_place)
+                self._current_place, now=time.time())
             if current and \
                     current["hash"] == clean_hash and \
                     current["device"] == device:
