@@ -27059,8 +27059,11 @@ class WebAdapter(ChatAdapter):
                     self._heal_pending_quote_identity_locked()
                 mark_healed = \
                     self._heal_mark_identity_locked()
+                retained_healed = \
+                    self._heal_retained_quote_identity_locked()
                 if preview_healed or place_healed or \
-                        quote_healed or mark_healed:
+                        quote_healed or mark_healed or \
+                        retained_healed:
                     self._persist_transcript_locked()
         if self.media_dir:
             with self._lock:
@@ -28108,7 +28111,15 @@ class WebAdapter(ChatAdapter):
             quote = rec.get("quote")
             if isinstance(quote, dict):
                 clean = _clean_quote(quote)
-                if clean is None:
+                if clean is None or \
+                        clean["id"] == str(
+                            rec.get("entry_id") or "") or \
+                        self._quote_identity_refusal_locked(
+                            clean["id"]):
+                    # A squat quote copy (future/send
+                    # identity) must not ride the dedupe
+                    # record and inherit the real entry
+                    # recorded later under that id.
                     rec.pop("quote", None)
                     changed = True
                 else:
@@ -28281,6 +28292,15 @@ class WebAdapter(ChatAdapter):
         if not client_id:
             return
         with self._lock:
+            # Delivered identity wins over any tombstone
+            # naming it (see the load heal): a retry must
+            # answer the duplicate proof, never cancelled.
+            self._outbox_cancelled = [
+                c for c in self._outbox_cancelled
+                if c != client_id]
+            self._undelivered_resolved = [
+                c for c in self._undelivered_resolved
+                if c != client_id]
             self._delivered = [
                 r for r in self._delivered
                 if r["client_id"] != client_id]
@@ -29495,7 +29515,9 @@ class WebAdapter(ChatAdapter):
                 entry["sent_device"] = device
             clean_quote = _clean_quote(quote)
             if clean_quote is not None and \
-                    clean_quote["id"] != entry["id"]:
+                    clean_quote["id"] != entry["id"] and \
+                    not self._quote_identity_refusal_locked(
+                        clean_quote["id"]):
                 entry["quote"] = clean_quote
             self._transcript.append(entry)
             self._trim_transcript_locked()
@@ -30917,6 +30939,53 @@ class WebAdapter(ChatAdapter):
         self._reactions = reactions
         return changed
 
+    def _heal_retained_quote_identity_locked(
+            self) -> bool:
+        """Drop retained quotes naming a squat identity.
+
+        Pending quotes obey the quote identity law, but a
+        retained entry's quote (and a delivered record's
+        quote copy) did not: an imported or persisted reply
+        quoting a future ``t-<seq>`` or a pending
+        scheduled/reminder/send id stored it unresolved
+        (or with forged words), and when the real entry
+        was recorded later under that id the reply
+        inherited a quote nobody chose on reload. A
+        retained or aged-out quote is honest history and
+        stands; only the squat quote drops, the entry
+        itself stands. Returns True when a quote
+        dropped. Lock held.
+        """
+        changed = False
+
+        def _squat(entry_id: str, quote: Any) -> bool:
+            if not isinstance(quote, dict):
+                return False
+            quote_id = str(quote.get("id") or "")
+            return bool(quote_id) and (
+                quote_id == entry_id or
+                self._quote_identity_refusal_locked(
+                    quote_id))
+
+        for entry in self._transcript:
+            if _squat(str(entry.get("id") or ""),
+                      entry.get("quote")):
+                entry.pop("quote", None)
+                changed = True
+        for update in self._transcript_updates:
+            uentry = update.get("entry")
+            if isinstance(uentry, dict) and _squat(
+                    str(uentry.get("id") or ""),
+                    uentry.get("quote")):
+                uentry.pop("quote", None)
+                changed = True
+        for rec in self._delivered:
+            if _squat(str(rec.get("entry_id") or ""),
+                      rec.get("quote")):
+                rec.pop("quote", None)
+                changed = True
+        return changed
+
     def _place_identity_refusal_locked(
             self, clean_hash: str) -> bool:
         """Whether a place hash names a non-entry identity.
@@ -31030,13 +31099,26 @@ class WebAdapter(ChatAdapter):
         # squat a message identity the same way:
         # a cancel tombstone naming t-<seq> would
         # refuse a send claiming it and ride
-        # forever beside the real entry.
+        # forever beside the real entry. A
+        # tombstone naming an already-delivered
+        # send is the same contradiction the
+        # routes refuse to create (cancel/resolve
+        # of a delivered send): delivered identity
+        # wins, or an exactly-once retry answers
+        # cancelled instead of the duplicate proof
+        # and the origin device may resend under a
+        # new id and deliver twice.
+        delivered_ids = {
+            str(r.get("client_id") or "")
+            for r in self._delivered}
         kept_cancelled = [
             c for c in self._outbox_cancelled
-            if not _is_entry_namespace_id(c)]
+            if not _is_entry_namespace_id(c)
+            and c not in delivered_ids]
         kept_resolved = [
             c for c in self._undelivered_resolved
-            if not _is_entry_namespace_id(c)]
+            if not _is_entry_namespace_id(c)
+            and c not in delivered_ids]
         kept_delivered = [
             r for r in self._delivered
             if not _is_entry_namespace_id(
@@ -31791,6 +31873,10 @@ class WebAdapter(ChatAdapter):
                     claimed_media.update(
                         self._entry_media_ids(entry))
             imported_entries: list[dict[str, Any]] = []
+            batch_ids = {
+                str(raw.get("id") or "")
+                for raw in raw_entries
+                if isinstance(raw, dict)}
             for raw_entry in raw_entries:
                 entry = _clean_transcript_entry(raw_entry)
                 if entry is None or not entry.get("id"):
@@ -31850,10 +31936,23 @@ class WebAdapter(ChatAdapter):
                     # only the id labelled unresolved — claimed
                     # words never enter synced history as fact.
                     target = by_id.get(entry["quote"]["id"])
-                    entry["quote"] = (
-                        _quote_snapshot(target) if target is not None
-                        else {"id": entry["quote"]["id"],
-                              "unresolved": True})
+                    if target is not None:
+                        entry["quote"] = _quote_snapshot(
+                            target)
+                    elif entry["quote"]["id"] not in \
+                            batch_ids and \
+                            self._quote_identity_refusal_locked(
+                                entry["quote"]["id"]):
+                        # Squat quote (future/send identity
+                        # with no target in this batch): drop
+                        # it now, before this batch consumes
+                        # the seqs that make a future id
+                        # merely dead. The entry stands.
+                        entry.pop("quote", None)
+                    else:
+                        entry["quote"] = {
+                            "id": entry["quote"]["id"],
+                            "unresolved": True}
                 self._transcript_seq += 1
                 entry["seq"] = self._transcript_seq
                 entry["ts"] = time.time()
@@ -31882,6 +31981,21 @@ class WebAdapter(ChatAdapter):
                             target is not entry:
                         entry["quote"] = _quote_snapshot(
                             target)
+            # A quote still naming a future t-<seq> or a
+            # pending/send id after the batch resolves is
+            # a squat, not legacy history: the real entry
+            # recorded later under that id would inherit
+            # this reply's quote on reload. The imported
+            # entry stands; only the squat quote drops.
+            # Retained and aged-out quotes stand.
+            for entry in imported_entries:
+                quote = entry.get("quote")
+                if isinstance(quote, dict) and (
+                        str(quote.get("id") or "") ==
+                        entry["id"] or
+                        self._quote_identity_refusal_locked(
+                            str(quote.get("id") or ""))):
+                    entry.pop("quote", None)
             if imported:
                 self._trim_transcript_locked()
                 self._persist_transcript_locked()
