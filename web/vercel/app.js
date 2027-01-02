@@ -2824,7 +2824,8 @@ function jumpBehavior() {
  * and other neutrals; junk and directionless text
  * name nothing and never flip a surface.
  * Framed surfaces (quote block, reply bar, media
- * caption, lightbox caption) carry an English
+ * caption, lightbox caption, panel and list-row
+ * labels) carry an English
  * frame around the user's words, so their
  * direction comes from the words first and only
  * falls back to the frame when the words carry
@@ -16828,6 +16829,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
         pinLabel(pin, presenceSynced) +
         (pin.retained ? ""
           : " · outside this browser's retained window"));
+      applyFramedDir(jump, (pin.deleted || pin.unavailable) ? "" : (pin.text || pin.attachment_name), jump.textContent);
       jump.type = "button";
       jump.setAttribute("data-mark-focus",
         markFocusKey("pin", pin.id, "jump"));
@@ -17137,6 +17139,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
         savedLabel(item, presenceSynced) +
         (item.retained ? ""
           : " · outside this browser's retained window"));
+      applyFramedDir(jump, (item.deleted || item.unavailable) ? "" : (item.text || item.attachment_name), jump.textContent);
       jump.type = "button";
       jump.setAttribute("data-mark-focus",
         markFocusKey("saved", item.id, "jump"));
@@ -17278,6 +17281,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
           presenceSynced) +
         (item.retained ? ""
           : " · outside this browser's retained window"));
+      applyFramedDir(jump, (item.deleted || item.unavailable) ? "" : (item.text || item.attachment_name), jump.textContent);
       jump.type = "button";
       jump.setAttribute("data-mark-focus",
         markFocusKey("remind", item.reminder_id,
@@ -17788,11 +17792,14 @@ function modalReturnPlan(hasOpener, focusWhere) {
         (item.relation === "focus"
           ? " chat-thread-focus" : ""));
       if (item.relation === "missing") {
-        row.appendChild(el("span", "chat-thread-missing",
-          threadLabel(item)));
+        var miss = el("span", "chat-thread-missing",
+          threadLabel(item));
+        applyFramedDir(miss, "", miss.textContent);
+        row.appendChild(miss);
       } else {
         var jump = el("button", "chat-thread-jump",
           threadLabel(item));
+        applyFramedDir(jump, (item.deleted || item.relation === "missing") ? "" : (item.text || item.attachment_name), jump.textContent);
         jump.type = "button";
         jump.addEventListener("click", function () {
           jumpToThreadItem(item);
@@ -20666,6 +20673,7 @@ function pickRemoveConfirmText(item) {
       label.textContent = "Scheduled: " +
         scheduledLabel(item, Date.now(),
           presenceSynced) + " ";
+      applyFramedDir(label, item.text, label.textContent);
       row.appendChild(label);
       [["1h", "Reschedule +1h"],
        ["tomorrow", "Reschedule tomorrow 9am"]]
@@ -22031,6 +22039,7 @@ function viewFocusPlan(savedKey, view, keys) {
         var row = document.createElement("div");
         var label = document.createElement("span");
         label.textContent = galleryItemLabel(item);
+        applyFramedDir(label, item.caption || item.name, label.textContent);
         row.appendChild(label);
         var jump = document.createElement("button");
         jump.type = "button";
@@ -22092,6 +22101,7 @@ function viewFocusPlan(savedKey, view, keys) {
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       a.textContent = linkItemLabel(item);
+      applyFramedDir(a, item.label, a.textContent);
       row.appendChild(a);
       var jump = document.createElement("button");
       jump.type = "button";
@@ -22219,6 +22229,7 @@ function viewFocusPlan(savedKey, view, keys) {
         var row = document.createElement("div");
         var label = document.createElement("div");
         label.textContent = reactionItemLabel(item);
+        applyFramedDir(label, item.preview, label.textContent);
         row.appendChild(label);
         REACTION_EMOJIS.forEach(function (emoji) {
           var btn = document.createElement("button");
@@ -22293,6 +22304,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var row = document.createElement("div");
       var label = document.createElement("div");
       label.textContent = threadItemLabel(item);
+      applyFramedDir(label, item.rootPreview, label.textContent);
       row.appendChild(label);
       var open = document.createElement("button");
       open.type = "button";
@@ -22375,6 +22387,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var div = document.createElement("div");
       var label = document.createElement("div");
       label.textContent = outboxItemLabel(row);
+        applyFramedDir(label, row.preview, label.textContent);
       div.appendChild(label);
       if (row.head && !row.sending) {
         var rb = document.createElement("button");
@@ -22570,6 +22583,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var div = document.createElement("div");
       var label = document.createElement("div");
       label.textContent = undeliveredItemLabel(row);
+        applyFramedDir(label, row.preview, label.textContent);
       div.appendChild(label);
       var entry = chatTranscript[row.index];
       var rb = document.createElement("button");
@@ -22704,6 +22718,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var div = document.createElement("div");
       var label = document.createElement("div");
       label.textContent = editedItemLabel(row);
+        applyFramedDir(label, row.preview, label.textContent);
       div.appendChild(label);
       var jb = document.createElement("button");
       jb.type = "button";
@@ -22802,6 +22817,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var div = document.createElement("div");
       var label = document.createElement("div");
       label.textContent = quotedItemLabel(row);
+        applyFramedDir(label, row.preview, label.textContent);
       div.appendChild(label);
       var rb = document.createElement("button");
       rb.type = "button";
@@ -22929,9 +22945,11 @@ function viewFocusPlan(savedKey, view, keys) {
           row.deviceName = u.deviceName;
           row.ts = u.ts; row.voice = u.voice;
           row.mime = u.mime;
-          if (labels[u.at])
+          if (labels[u.at]) {
             labels[u.at].textContent =
               voiceItemLabel(row);
+            applyFramedDir(labels[u.at], row.caption || row.preview, labels[u.at].textContent);
+          }
         });
       }
       return;
@@ -22947,6 +22965,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var label = document.createElement("div");
       label.setAttribute("data-voice-label", "1");
       label.textContent = voiceItemLabel(row);
+      applyFramedDir(label, row.caption || row.preview, label.textContent);
       div.appendChild(label);
       var state = document.createElement("span");
       state.textContent = voicePlayStateLabel("idle");
@@ -23098,6 +23117,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var div = document.createElement("div");
       var label = document.createElement("div");
       label.textContent = documentItemLabel(row);
+      applyFramedDir(label, row.caption || row.preview, label.textContent);
       div.appendChild(label);
       var state = document.createElement("span");
       state.textContent =
@@ -23241,6 +23261,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var div = document.createElement("div");
       var label = document.createElement("div");
       label.textContent = imageItemLabel(row);
+      applyFramedDir(label, row.caption || row.preview, label.textContent);
       div.appendChild(label);
       var state = document.createElement("span");
       state.textContent =
@@ -23450,9 +23471,11 @@ function viewFocusPlan(savedKey, view, keys) {
           row.deviceName = u.deviceName;
           row.ts = u.ts; row.voice = u.voice;
           row.mime = u.mime;
-          if (labels[u.at])
+          if (labels[u.at]) {
             labels[u.at].textContent =
               videoItemLabel(row);
+            applyFramedDir(labels[u.at], row.caption || row.preview, labels[u.at].textContent);
+          }
         });
       }
       return;
@@ -23468,6 +23491,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var label = document.createElement("div");
       label.setAttribute("data-video-label", "1");
       label.textContent = videoItemLabel(row);
+      applyFramedDir(label, row.caption || row.preview, label.textContent);
       div.appendChild(label);
       var state = document.createElement("span");
       state.textContent = videoPlayStateLabel("idle");
@@ -23836,6 +23860,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var div = document.createElement("div");
       var label = document.createElement("div");
       label.textContent = activityRowLabel(row);
+        applyFramedDir(label, row.preview, label.textContent);
       div.appendChild(label);
       var jump = document.createElement("button");
       jump.type = "button";
@@ -23997,6 +24022,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var div = document.createElement("div");
       var label = document.createElement("div");
       label.textContent = pendingRowLabel(row);
+        applyFramedDir(label, row.preview, label.textContent);
       div.appendChild(label);
       var btn = document.createElement("button");
       btn.type = "button";
@@ -24119,6 +24145,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var div = document.createElement("div");
       var label = document.createElement("div");
       label.textContent = marksRowLabel(row);
+        applyFramedDir(label, row.preview, label.textContent);
       div.appendChild(label);
       var btn = document.createElement("button");
       btn.type = "button";
@@ -24217,6 +24244,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var div = document.createElement("div");
       var label = document.createElement("div");
       label.textContent = conversationRowLabel(row);
+        applyFramedDir(label, row.preview, label.textContent);
       div.appendChild(label);
       var btn = document.createElement("button");
       btn.type = "button";
@@ -24296,6 +24324,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var div = document.createElement("div");
       var label = document.createElement("div");
       label.textContent = contentRowLabel(row);
+        applyFramedDir(label, row.preview, label.textContent);
       div.appendChild(label);
       var btn = document.createElement("button");
       btn.type = "button";

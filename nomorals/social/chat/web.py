@@ -3091,7 +3091,8 @@ function jumpBehavior() {
  * and other neutrals; junk and directionless text
  * name nothing and never flip a surface.
  * Framed surfaces (quote block, reply bar, media
- * caption, lightbox caption) carry an English
+ * caption, lightbox caption, panel and list-row
+ * labels) carry an English
  * frame around the user's words, so their
  * direction comes from the words first and only
  * falls back to the frame when the words carry
@@ -16780,6 +16781,7 @@ var jump=document.createElement("button");jump.type="button";
 jump.className="pinjump";
 jump.textContent=pinLabel(pin,presenceSynced)+
 (pin.retained?"":" · outside this browser's retained window");
+applyFramedDir(jump,(pin.deleted||pin.unavailable)?"":(pin.text||pin.attachment_name),jump.textContent);
 jump.setAttribute("data-mark-focus",
 markFocusKey("pin",pin.id,"jump"));
 jump.onclick=function(){jumpToPin(pin);};
@@ -16871,6 +16873,7 @@ var jump=document.createElement("button");jump.type="button";
 jump.className="savedjump";
 jump.textContent=savedLabel(item,presenceSynced)+
 (item.retained?"":" · outside this browser's retained window");
+applyFramedDir(jump,(item.deleted||item.unavailable)?"":(item.text||item.attachment_name),jump.textContent);
 jump.setAttribute("data-mark-focus",
 markFocusKey("saved",item.id,"jump"));
 jump.onclick=function(){jumpToSaved(item);};
@@ -16955,6 +16958,7 @@ var jump=document.createElement("button");jump.type="button";
 jump.className="remindjump";
 jump.textContent=reminderLabel(item,Date.now(),presenceSynced)+(item.retained?
 "":" · outside this browser's retained window");
+applyFramedDir(jump,(item.deleted||item.unavailable)?"":(item.text||item.attachment_name),jump.textContent);
 jump.setAttribute("data-mark-focus",
 markFocusKey("remind",item.reminder_id,"jump"));
 jump.onclick=function(){jumpToReminder(item);};
@@ -17288,11 +17292,13 @@ if(item.relation==="missing"){
 var miss=document.createElement("span");
 miss.className="threadmissing";
 miss.textContent=threadLabel(item);
+applyFramedDir(miss,"",miss.textContent);
 row.appendChild(miss);
 }else{
 var jump=document.createElement("button");jump.type="button";
 jump.className="threadjump";
 jump.textContent=threadLabel(item);
+applyFramedDir(jump,(item.deleted||item.relation==="missing")?"":(item.text||item.attachment_name),jump.textContent);
 jump.onclick=function(){jumpToThreadItem(item);};
 row.appendChild(jump);}
 bar.appendChild(row);});
@@ -18485,6 +18491,7 @@ grid.appendChild(cell);
 var row=document.createElement("div");
 var label=document.createElement("span");
 label.textContent=galleryItemLabel(item);
+applyFramedDir(label,item.caption||item.name,label.textContent);
 row.appendChild(label);row.appendChild(jump);
 list.appendChild(row);}});}
 var galleryToggle=document.getElementById("gallerytoggle");
@@ -18518,6 +18525,7 @@ var a=document.createElement("a");
 a.href=item.href;a.target="_blank";
 a.rel="noopener noreferrer";
 a.textContent=linkItemLabel(item);
+applyFramedDir(a,item.label,a.textContent);
 row.appendChild(a);
 var jump=document.createElement("button");
 jump.type="button";jump.textContent="Jump to message";
@@ -18596,6 +18604,7 @@ group.items.forEach(function(item){
 var row=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=reactionItemLabel(item);
+applyFramedDir(label,item.preview,label.textContent);
 row.appendChild(label);
 REACTION_EMOJIS.forEach(function(emoji){
 var btn=document.createElement("button");
@@ -18641,6 +18650,7 @@ panel.threads.forEach(function(item){
 var row=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=threadItemLabel(item);
+applyFramedDir(label,item.rootPreview,label.textContent);
 row.appendChild(label);
 var open=document.createElement("button");
 open.type="button";open.textContent="Open thread";
@@ -18689,6 +18699,7 @@ panel.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=outboxItemLabel(row);
+applyFramedDir(label,row.preview,label.textContent);
 div.appendChild(label);
 if(row.head&&!row.sending){
 var rb=document.createElement("button");
@@ -18810,6 +18821,7 @@ panel.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=undeliveredItemLabel(row);
+applyFramedDir(label,row.preview,label.textContent);
 div.appendChild(label);
 var entry=transcript[row.index];
 var rb=document.createElement("button");
@@ -18896,6 +18908,7 @@ panel.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=editedItemLabel(row);
+applyFramedDir(label,row.preview,label.textContent);
 div.appendChild(label);
 var jb=document.createElement("button");
 jb.type="button";jb.textContent="Jump to message";
@@ -18959,6 +18972,7 @@ panel.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=quotedItemLabel(row);
+applyFramedDir(label,row.preview,label.textContent);
 div.appendChild(label);
 var rb=document.createElement("button");
 rb.type="button";rb.textContent="Jump to reply";
@@ -19031,8 +19045,9 @@ row.index=u.index;row.caption=u.caption;
 row.preview=u.preview;row.name=u.name;
 row.sender=u.sender;row.deviceName=u.deviceName;
 row.ts=u.ts;row.voice=u.voice;row.mime=u.mime;
-if(labels[u.at])labels[u.at].textContent=
-voiceItemLabel(row);});}
+if(labels[u.at]){labels[u.at].textContent=
+voiceItemLabel(row);
+applyFramedDir(labels[u.at],row.caption||row.preview,labels[u.at].textContent);}});}
 return;}
 voiceSignature=signature;voiceRows=panel.items;
 document.getElementById("voicehead").textContent=
@@ -19044,6 +19059,7 @@ var div=document.createElement("div");
 var label=document.createElement("div");
 label.setAttribute("data-voice-label","1");
 label.textContent=voiceItemLabel(row);
+applyFramedDir(label,row.caption||row.preview,label.textContent);
 div.appendChild(label);
 var state=document.createElement("span");
 state.textContent=voicePlayStateLabel("idle");
@@ -19142,6 +19158,7 @@ panel.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=documentItemLabel(row);
+applyFramedDir(label,row.caption||row.preview,label.textContent);
 div.appendChild(label);
 var state=document.createElement("span");
 state.textContent=documentDownloadStateLabel("idle");
@@ -19233,6 +19250,7 @@ panel.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=imageItemLabel(row);
+applyFramedDir(label,row.caption||row.preview,label.textContent);
 div.appendChild(label);
 var state=document.createElement("span");
 state.textContent=imageDownloadStateLabel("idle");
@@ -19373,8 +19391,9 @@ row.index=u.index;row.caption=u.caption;
 row.preview=u.preview;row.name=u.name;
 row.sender=u.sender;row.deviceName=u.deviceName;
 row.ts=u.ts;row.voice=u.voice;row.mime=u.mime;
-if(labels[u.at])labels[u.at].textContent=
-videoItemLabel(row);});}
+if(labels[u.at]){labels[u.at].textContent=
+videoItemLabel(row);
+applyFramedDir(labels[u.at],row.caption||row.preview,labels[u.at].textContent);}});}
 return;}
 videoSignature=signature;videoRows=panel.items;
 document.getElementById("videohead").textContent=
@@ -19386,6 +19405,7 @@ var div=document.createElement("div");
 var label=document.createElement("div");
 label.setAttribute("data-video-label","1");
 label.textContent=videoItemLabel(row);
+applyFramedDir(label,row.caption||row.preview,label.textContent);
 div.appendChild(label);
 var state=document.createElement("span");
 state.textContent=videoPlayStateLabel("idle");
@@ -19605,6 +19625,7 @@ ov.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=activityRowLabel(row);
+applyFramedDir(label,row.preview,label.textContent);
 div.appendChild(label);
 var jump=document.createElement("button");
 jump.type="button";jump.textContent="Jump to message";
@@ -19714,6 +19735,7 @@ ov.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=pendingRowLabel(row);
+applyFramedDir(label,row.preview,label.textContent);
 div.appendChild(label);
 var btn=document.createElement("button");
 btn.type="button";
@@ -19799,6 +19821,7 @@ ov.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=marksRowLabel(row);
+applyFramedDir(label,row.preview,label.textContent);
 div.appendChild(label);
 var btn=document.createElement("button");
 btn.type="button";
@@ -19862,6 +19885,7 @@ ov.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=conversationRowLabel(row);
+applyFramedDir(label,row.preview,label.textContent);
 div.appendChild(label);
 var btn=document.createElement("button");
 btn.type="button";
@@ -19918,6 +19942,7 @@ ov.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
 label.textContent=contentRowLabel(row);
+applyFramedDir(label,row.preview,label.textContent);
 div.appendChild(label);
 var btn=document.createElement("button");
 btn.type="button";
@@ -20801,6 +20826,7 @@ var row=document.createElement("div");
 var label=document.createElement("span");
 label.textContent="Scheduled: "+
 scheduledLabel(item,Date.now(),presenceSynced)+" ";
+applyFramedDir(label,item.text,label.textContent);
 row.appendChild(label);
 [["1h","Reschedule +1h"],
 ["tomorrow","Reschedule tomorrow 9am"]].forEach(function(pair){
