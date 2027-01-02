@@ -8979,12 +8979,19 @@ function filterPins(pins, floor, query, role, media,
   if (wantMedia !== "with" && wantMedia !== "without") {
     wantMedia = "all";
   }
-  var retained = Object.create(null);
+  var retained = Object.create(null),
+      retainedCount = 0;
+  /* Clean before cap: junk, bad-id or duplicate
+   * ids must never evict the honest retained id
+   * and read it as outside the retained window. */
   (Array.isArray(retainedIds) ? retainedIds : [])
-    .slice(0, 500).forEach(function (id) {
+    .forEach(function (id) {
+      if (retainedCount >= 500) return;
       if (typeof id === "string" &&
-          /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+          /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+          !retained[id]) {
         retained[id] = true;
+        retainedCount += 1;
       }
     });
   var shown = visiblePins(pins, floor);
@@ -9224,12 +9231,19 @@ function filterSaved(saved, floor, query, role, media,
   if (wantMedia !== "with" && wantMedia !== "without") {
     wantMedia = "all";
   }
-  var retained = Object.create(null);
+  var retained = Object.create(null),
+      retainedCount = 0;
+  /* Clean before cap: junk, bad-id or duplicate
+   * ids must never evict the honest retained id
+   * and read it as outside the retained window. */
   (Array.isArray(retainedIds) ? retainedIds : [])
-    .slice(0, 500).forEach(function (id) {
+    .forEach(function (id) {
+      if (retainedCount >= 500) return;
       if (typeof id === "string" &&
-          /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+          /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+          !retained[id]) {
         retained[id] = true;
+        retainedCount += 1;
       }
     });
   var shown = visibleSaved(saved, floor);
@@ -9517,12 +9531,19 @@ function filterReminders(reminders, floor, query, role,
   if (wantMedia !== "with" && wantMedia !== "without") {
     wantMedia = "all";
   }
-  var retained = Object.create(null);
+  var retained = Object.create(null),
+      retainedCount = 0;
+  /* Clean before cap: junk, bad-id or duplicate
+   * ids must never evict the honest retained id
+   * and read it as outside the retained window. */
   (Array.isArray(retainedIds) ? retainedIds : [])
-    .slice(0, 500).forEach(function (id) {
+    .forEach(function (id) {
+      if (retainedCount >= 500) return;
       if (typeof id === "string" &&
-          /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+          /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+          !retained[id]) {
         retained[id] = true;
+        retainedCount += 1;
       }
     });
   var shown = visibleReminders(reminders, floor);
@@ -10193,7 +10214,11 @@ function buildThread(entries, focusId, presenceRaw) {
       typeof focusId !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(focusId)) return null;
   var byId = Object.create(null), order = [];
-  entries.slice(0, 500).forEach(function (entry) {
+  /* Clean before cap: junk, duplicate or
+   * undelivered/queued rows must never evict the
+   * honest thread entry. */
+  entries.forEach(function (entry) {
+    if (order.length >= 500) return;
     var id = threadEntryId(entry);
     if (id && !byId[id] && entry.undelivered !== true &&
         entry.queued !== true) {
@@ -10380,8 +10405,12 @@ function buildThreadsPanel(entries, floor, query, tz,
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
   var byId = Object.create(null), order = [];
+  /* Clean before cap: junk, duplicate or
+   * filtered rows must never evict the honest
+   * thread from the panel. */
   (Array.isArray(entries) ? entries : [])
-    .slice(0, 500).forEach(function (e, idx) {
+    .forEach(function (e, idx) {
+      if (order.length >= 500) return;
       if (!e || typeof e !== "object") return;
       var role = e.role === "user" ? "you" : e.role;
       if (role !== "you" && role !== "devon") return;
@@ -13973,12 +14002,17 @@ function cleanHomeDeviceName(raw) {
 }
 function homeDeviceBreakdown(part) {
   var items = (part && Array.isArray(part.items))
-    ? part.items.slice(0, 10000) : [];
-  var counts = Object.create(null), order = [];
+    ? part.items : [];
+  var counts = Object.create(null), order = [],
+      counted = 0;
+  /* Clean before cap: junk rows must never erase
+   * the honest named-device breakdown. */
   items.forEach(function (row) {
+    if (counted >= 10000) return;
     var name = cleanHomeDeviceName(
       row && row.deviceName);
     if (!name) return;
+    counted += 1;
     if (!counts[name]) order.push(name);
     counts[name] = (counts[name] || 0) + 1;
   });
@@ -14715,14 +14749,19 @@ function cleanImportEntry(raw, pinnedIds, savedIds) {
         !/[<>&]/.test(raw.reaction)) {
       item.reaction = raw.reaction;
     }
-    var rems = [];
+    var rems = [], remSeen = Object.create(null);
+    /* Clean before cap: junk or duplicate rows in
+     * an export file must never evict the honest
+     * reminder from the preview. */
     (Array.isArray(raw.reminders)
-      ? raw.reminders.slice(0, 10) : [])
+      ? raw.reminders : [])
       .forEach(function (r) {
+        if (rems.length >= 10) return;
         if (!r || typeof r !== "object") return;
         var rid = importId(r.reminder_id);
         var at = exportTs(r.remind_at);
-        if (rid && at) {
+        if (rid && at && !remSeen[rid]) {
+          remSeen[rid] = true;
           rems.push({ reminder_id: rid, remind_at: at,
             remind_at_iso: new Date(at * 1000).toISOString() });
         }
@@ -14799,13 +14838,14 @@ function parseTranscriptImport(rawText) {
   pins.forEach(function (p) { pinnedIds[p.id] = true; });
   saved.forEach(function (p) { savedIds[p.id] = true; });
   var entries = [], dropped = 0;
-  data.entries.slice(0, 5000).forEach(function (raw) {
+  /* Clean before cap: junk rows in an export file
+   * must never evict the honest entries from the
+   * preview; honest over-cap entries still cap. */
+  data.entries.forEach(function (raw) {
+    if (entries.length >= 5000) { dropped++; return; }
     var item = cleanImportEntry(raw, pinnedIds, savedIds);
     if (item) entries.push(item); else dropped++;
   });
-  if (data.entries.length > 5000) {
-    dropped += data.entries.length - 5000;
-  }
   var summary = { total: entries.length, you: 0, devon: 0,
     deleted: 0, edited: 0, attachments: 0, pinned: 0,
     saved: 0, reminders: reminders.length, dropped: dropped,
@@ -16938,14 +16978,20 @@ function searchDateZoneNote(raw, tz) {
     "number never match a date filter.";
 }
 function searchIdSet(list) {
-  var set = Object.create(null);
-  (Array.isArray(list) ? list : []).slice(0, 1000)
+  var set = Object.create(null), setCount = 0;
+  /* Clean before cap: junk, bad-id or duplicate
+   * ids must never evict the honest saved/pinned
+   * id from the search filter. */
+  (Array.isArray(list) ? list : [])
     .forEach(function (item) {
+      if (setCount >= 1000) return;
       var id = typeof item === "string" ? item
         : (item && typeof item.id === "string"
           ? item.id : null);
-      if (id && /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+      if (id && /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+          !set[id]) {
         set[id] = true;
+        setCount += 1;
       }
     });
   return set;
