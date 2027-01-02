@@ -239,20 +239,14 @@ console.log(JSON.stringify(out));
             self.assertTrue(
                 any(enc in p for p in o[key]["panel"]),
                 (key, o[key]))
-        for key, enc in (
-                ("mailto",
-                 "mailto:user%E2%80%A8name@example.com"),
-                ("mailtoAngle",
-                 "mailto:user%E2%80%A9name@example.com"),
-                ("mailtoHtml",
-                 "mailto:user%E2%80%8Bname@example.com")):
-            self.assertTrue(
-                any(enc in link
-                    for link in o[key]["links"]),
-                (key, o[key]))
-            self.assertTrue(
-                any(enc in p for p in o[key]["panel"]),
-                (key, o[key]))
+        # Audit235: an invisible/format
+        # character in the recipient local
+        # part refuses whole in every form.
+        for key in ("mailto", "mailtoAngle", "mailtoHtml"):
+            self.assertEqual(
+                o[key]["links"], [], key)
+            self.assertEqual(
+                o[key]["panel"], [], key)
         for key in ("tel", "telAngle"):
             self.assertTrue(
                 any("tel:+15551234567" in link

@@ -21,7 +21,8 @@ After: these characters percent-encode as their
 UTF-8 bytes in the href in both UIs (VS16
 %EF%B8%8F, MVS %E1%A0%8E); tel joins the number,
 geo drops the coordinate gap, mailto encodes the
-local part. One in any host label (delimited, bare,
+local part (audit235 later refused a format
+character in the recipient local part whole). One in any host label (delimited, bare,
 www or mail domain) or in credentials refuses
 whole with no tail link or password leak,
 protocol-relative/scheme forms still refuse, a
@@ -267,18 +268,14 @@ console.log(JSON.stringify(out));
         self.assertTrue(
             any("my%EF%B8%8Fpic.png" in p
                 for p in o["img"]["panel"]), o["img"])
-        for key, enc in (
-                ("mailto",
-                 "mailto:user%EF%B8%8Fname@example.com"),
-                ("mailtoAngle",
-                 "mailto:user%E1%A0%8Ename@example.com")):
-            self.assertTrue(
-                any(enc in link
-                    for link in o[key]["links"]),
-                (key, o[key]))
-            self.assertTrue(
-                any(enc in p for p in o[key]["panel"]),
-                (key, o[key]))
+        # Audit235: an invisible/format
+        # character in the recipient local
+        # part refuses whole in every form.
+        for key in ("mailto", "mailtoAngle"):
+            self.assertEqual(
+                o[key]["links"], [], key)
+            self.assertEqual(
+                o[key]["panel"], [], key)
         self.assertTrue(
             any("tel:+15551234567" in link
                 for link in o["tel"]["links"]), o["tel"])

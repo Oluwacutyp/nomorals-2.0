@@ -17,7 +17,12 @@ as their UTF-8 bytes in the href in both UIs
 (ZWNJ %E2%80%8C, ZWJ %E2%80%8D, word joiner
 %E2%81%A0, soft hyphen %C2%AD); tel joins the
 number, geo drops the coordinate gap, mailto
-encodes the local part. One in the host or in
+encodes the local part (superseded for an
+ASCII-joiner local part by audit236: a ZWJ/ZWNJ
+between ASCII segments now refuses whole, as
+the recipient seen differs from the recipient
+compose opens; a Persian/Indic join still
+links). One in the host or in
 credentials refuses whole with no tail link or
 password leak, protocol-relative/scheme forms
 still refuse, a relative image still degrades to
@@ -245,18 +250,11 @@ console.log(JSON.stringify(out));
         self.assertTrue(
             any("my%E2%80%8Cpic.png" in p
                 for p in o["img"]["panel"]), o["img"])
-        for key, enc in (
-                ("mailto",
-                 "mailto:user%E2%80%8Cname@example.com"),
-                ("mailtoAngle",
-                 "mailto:user%E2%80%8Dname@example.com")):
-            self.assertTrue(
-                any(enc in link
-                    for link in o[key]["links"]),
-                (key, o[key]))
-            self.assertTrue(
-                any(enc in p for p in o[key]["panel"]),
-                (key, o[key]))
+        # Audit236 supersession: an ASCII-joiner
+        # mailto local part refuses whole.
+        for key in ("mailto", "mailtoAngle"):
+            self.assertEqual(o[key]["links"], [], key)
+            self.assertEqual(o[key]["panel"], [], key)
         self.assertTrue(
             any("tel:+15551234567" in link
                 for link in o["tel"]["links"]), o["tel"])
