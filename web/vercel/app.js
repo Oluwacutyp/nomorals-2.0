@@ -6529,7 +6529,53 @@ function cleanFavouriteOps(raw) {
     });
     out.push({hash: op.hash, pinned: op.pinned});
   });
-  return out.slice(-FAVOURITES_CAP * 2);
+  if (out.length <= FAVOURITES_CAP * 2) {
+    return out;
+  }
+  /* Over cap, evict pin ops before unpin
+   * ops: a lost pin stays unpinned, but a
+   * lost unpin resurrects a synced place
+   * and blocks new pins behind a full
+   * list. Order is kept either way. */
+  var excess = out.length - FAVOURITES_CAP * 2;
+  return out.filter(function (op) {
+    if (excess > 0 && op.pinned) {
+      excess -= 1;
+      return false;
+    }
+    return true;
+  }).slice(-FAVOURITES_CAP * 2);
+}
+function favouriteOpsAfterToggle(base, ops, hash,
+    pinned, inFlightHash) {
+  /* A toggle back to the synced state
+   * cancels its queued op instead of
+   * queueing a net-zero op: net-zero ops
+   * filled the queue cap and evicted real
+   * unpins queued earlier, resurrecting
+   * synced places on reconnect. The op in
+   * flight is never cancelled -- toggling
+   * back queues the reversal to flush
+   * after it lands. */
+  var clean = cleanFavouriteOps(ops);
+  if (typeof hash !== "string" ||
+      typeof pinned !== "boolean" ||
+      recentEntry(hash).hash !== hash) {
+    return clean;
+  }
+  var inBase = cleanFavouriteHashes(base).some(
+    function (kept) {
+      return kept.hash === hash;
+    });
+  var rest = clean.filter(function (kept) {
+    return kept.hash !== hash;
+  });
+  if (pinned === inBase &&
+      inFlightHash !== hash) {
+    return rest;
+  }
+  return rest.concat(
+    [{hash: hash, pinned: pinned}]);
 }
 function applyFavouriteOps(list, ops) {
   var out = cleanFavourites(list);
@@ -6588,6 +6634,7 @@ var FAVOURITES_MERGED_KEY =
 var favouritesBase = null;
 var favouritesPost = null;
 var favouritesFlushing = false;
+var favouritesFlushingHash = "";
 var favouritesSyncError = "";
 function favouritesRead(key, fallback) {
   try {
@@ -6656,8 +6703,15 @@ function favouritesToggle(hash) {
     });
   if (!pinned &&
       list.all.length >= FAVOURITES_CAP) return;
-  favouritesQueue(
-    {hash: entry.hash, pinned: !pinned});
+  var base = favouritesBase === null
+    ? favouritesStored() : favouritesBase;
+  favouritesWrite(FAVOURITES_OPS_KEY,
+    favouriteOpsAfterToggle(
+      base.map(function (kept) {
+        return kept.hash;
+      }),
+      favouritesOps(), entry.hash, !pinned,
+      favouritesFlushingHash));
   syncSnapBump("favourites");
   favouritesSyncError = "";
   favouritesRender();
@@ -6671,6 +6725,7 @@ function favouritesFlush() {
   if (!ops.length) return;
   var op = ops[0];
   favouritesFlushing = true;
+  favouritesFlushingHash = op.hash;
   var ok = false;
   favouritesPost(op).then(function (d) {
     ok = true;
@@ -6710,6 +6765,7 @@ function favouritesFlush() {
     }
   }).then(function () {
     favouritesFlushing = false;
+    favouritesFlushingHash = "";
     favouritesRender();
     if (ok) favouritesFlush();
   });
