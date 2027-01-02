@@ -572,7 +572,13 @@ class DiscordAdapter(ChatAdapter):
                     incoming=True, text="", sender="", sender_id="",
                     message_id=str(payload.message_id),
                     meta={"service": "delete",
-                          "deleted_ids": [str(payload.message_id)]}))
+                          "deleted_ids": [str(payload.message_id)],
+                          "sender_deleted": True,
+                          "deleted_for_everyone": True,
+                          "deleted_message_id":
+                              str(payload.message_id),
+                          "deleted_message_ids":
+                              [str(payload.message_id)]}))
             except Exception as exc:  # noqa: BLE001
                 _log.debug("discord on_raw_message_delete failed: "
                            "%s", exc)

@@ -2914,7 +2914,9 @@ class PartnerRuntime(
             has_media = bool(getattr(message, "media", None))
             deleted = isinstance(meta, dict) and (
                 meta.get("sender_deleted") is True
-                or meta.get("deleted_for_everyone") is True)
+                or meta.get("deleted_for_everyone") is True
+                or (meta.get("service") == "delete"
+                    and bool(meta.get("deleted_ids"))))
             if not has_media and not deleted:
                 return
             from ...social.chat.mediavault import ingest_message

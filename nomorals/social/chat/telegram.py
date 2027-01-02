@@ -2263,6 +2263,11 @@ class TelegramAdapter(ChatAdapter):
                             sender_id="",
                             meta={"service": "delete",
                                   "deleted_ids": deleted,
+                                  "sender_deleted": True,
+                                  "deleted_for_everyone": True,
+                                  "deleted_message_id":
+                                      deleted[0] if deleted else "",
+                                  "deleted_message_ids": deleted,
                                   "envelope": None}))
                         return
                     _log.info("telegram: %d message(s) deleted in "
@@ -2276,6 +2281,11 @@ class TelegramAdapter(ChatAdapter):
                         sender_id="",
                         meta={"service": "delete",
                               "deleted_ids": deleted,
+                              "sender_deleted": True,
+                              "deleted_for_everyone": True,
+                              "deleted_message_id":
+                                  deleted[0] if deleted else "",
+                              "deleted_message_ids": deleted,
                               "envelope": None}))
 
                 # Inline-button taps (AA-77): the userbot's own

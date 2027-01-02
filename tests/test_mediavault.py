@@ -347,3 +347,119 @@ def test_runtime_intake_helper_wires_ingest(store, tmp_path):
     assert "_ingest_mediavault(message)" in src
     assert src.index("_record_inbound(message)") < src.index(
         "_ingest_mediavault(message)")
+
+
+# ── adapter sender_deleted stamp (revoke/delete feeds) ───────────
+
+def test_whatsapp_adapter_revoke_stamps_sender_deleted():
+    from nomorals.social.chat.whatsapp import WhatsAppAdapter
+    adapter = WhatsAppAdapter(outbox_enabled=False)
+    got = []
+    adapter._dispatch(
+        {"type": "revoke", "id": "m7",
+         "chat": {"id": "123@g.us", "kind": "group"},
+         "from": {"id": "234800@s.whatsapp.net"},
+         "ts": 1700000000000},
+        handler=got.append)
+    assert len(got) == 1
+    meta = got[0].meta
+    assert meta["service"] == "delete"
+    assert meta["deleted_ids"] == ["m7"]
+    assert meta["sender_deleted"] is True
+    assert meta["deleted_for_everyone"] is True
+    assert meta["deleted_message_id"] == "m7"
+
+
+def test_service_delete_event_tombstones_via_ingest(store, tmp_path):
+    # The exact shape every adapter emits (service=delete +
+    # deleted_ids): the vault must tombstone, not skip it as a
+    # service message.
+    from nomorals.social.chat.base import MediaRef
+    from nomorals.social.chat.mediavault import ingest_message
+    p = _file(tmp_path, "a.ogg", b"voice")
+    entry_id = ingest_message(
+        _msg(tmp_path, [MediaRef(path=p, kind="voice")]),
+        store=store)[0]["id"]
+    gone = _msg(tmp_path, [], message_id="",
+                meta={"service": "delete", "deleted_ids": ["m1"],
+                      "sender_deleted": True,
+                      "deleted_for_everyone": True,
+                      "deleted_message_id": "m1"})
+    out = ingest_message(gone, store=store)
+    assert out and out[0]["status"] == "tombstoned"
+    assert store.get(entry_id)["state"] == "tombstone"
+    assert store.timeline() == []
+
+
+def test_multi_deleted_ids_tombstone_all_and_ban_late(store, tmp_path):
+    # Telegram MessageDeleted carries a list of ids in one event.
+    from nomorals.social.chat.base import MediaRef
+    from nomorals.social.chat.mediavault import ingest_message
+    ids = []
+    for mid, name in (("m1", "a.ogg"), ("m2", "b.ogg")):
+        p = _file(tmp_path, name, name.encode())
+        ids.append(ingest_message(
+            _msg(tmp_path, [MediaRef(path=p, kind="voice")],
+                 message_id=mid), store=store)[0]["id"])
+    gone = _msg(tmp_path, [], message_id="",
+                meta={"service": "delete",
+                      "deleted_ids": ["m1", "m2", "m404"],
+                      "sender_deleted": True,
+                      "deleted_message_ids": ["m1", "m2", "m404"]})
+    out = ingest_message(gone, store=store)
+    assert [o["status"] for o in out] == ["tombstoned"] * 3
+    assert all(store.get(i)["state"] == "tombstone" for i in ids)
+    # m404's ban was planted before arrival: late media refused.
+    late = _file(tmp_path, "late.jpg", b"late")
+    out = ingest_message(
+        _msg(tmp_path, [MediaRef(path=late, kind="image")],
+             message_id="m404"), store=store)
+    assert out[0]["status"] == "refused"
+
+
+def test_runtime_intake_tombstones_adapter_delete(store, tmp_path):
+    from types import SimpleNamespace
+
+    from nomorals.agents.partner.runtime import PartnerRuntime
+    from nomorals.social.chat.base import MediaRef
+    fake = SimpleNamespace(
+        context=SimpleNamespace(mediavault_store=store),
+        _is_owner_sender=lambda message: False)
+    p = _file(tmp_path, "a.ogg", b"voice")
+    PartnerRuntime._ingest_mediavault(
+        fake, _msg(tmp_path, [MediaRef(path=p, kind="voice")]))
+    assert len(store.timeline()) == 1
+    PartnerRuntime._ingest_mediavault(fake, _msg(
+        tmp_path, [], message_id="",
+        meta={"service": "delete", "deleted_ids": ["m1"],
+              "sender_deleted": True,
+              "deleted_message_id": "m1"}))
+    assert store.timeline() == []
+
+
+# ── timeline filters: who sent what, where ───────────────────────
+
+def test_timeline_filters_by_sender_and_chat(store, tmp_path):
+    store.record(kind="voice", chat_key="whatsapp:123@g.us",
+                 sender="Ada", caption="one",
+                 file_path=_file(tmp_path, "a.ogg", b"a"))
+    store.record(kind="photo", chat_key="telegram:-99",
+                 sender="Bo", caption="two",
+                 file_path=_file(tmp_path, "b.jpg", b"b"))
+    store.record(kind="voice", chat_key="telegram:-99",
+                 sender="Ada", caption="three",
+                 file_path=_file(tmp_path, "c.ogg", b"c"))
+    assert [r["caption"] for r in store.timeline(sender="ada")] == \
+        ["three", "one"]
+    assert [r["caption"] for r in
+            store.timeline(chat_key="telegram:-99")] == \
+        ["three", "two"]
+    assert [r["caption"] for r in store.timeline(
+        chat_key="telegram:-99", sender="Ada", kind="voice")] == \
+        ["three"]
+    out = control_mediavault("from Ada", store=store)
+    assert "three" in out and "one" in out and "two" not in out
+    out = control_mediavault("chat telegram:-99", store=store)
+    assert "three" in out and "two" in out and "one" not in out
+    out = control_mediavault("from Nobody", store=store)
+    assert "Nobody" in out and "empty" in out.lower()

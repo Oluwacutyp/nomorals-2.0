@@ -249,6 +249,7 @@ class MediaVaultStore:
         return entry
 
     def timeline(self, kind: str = "", chat_key: str = "",
+                 sender: str = "",
                  limit: int = 30) -> list[dict]:
         self.sweep()
         where, args = ["state='live'"], []
@@ -258,6 +259,9 @@ class MediaVaultStore:
         if chat_key:
             where.append("chat_key=?")
             args.append(chat_key)
+        if sender:
+            where.append("LOWER(sender)=LOWER(?)")
+            args.append(sender.strip())
         with self._conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM mediavault WHERE "
@@ -496,6 +500,32 @@ def _ingest_kind(media: Any) -> str:
     return guess_kind(str(getattr(media, "path", "") or ""))
 
 
+def _deleted_ids(meta: dict) -> list[str]:
+    """Sender-deleted ids an adapter stamped on this event.
+
+    Every adapter's delete feed (WhatsApp revoke, Telegram
+    MessageDeleted, Discord raw delete) stamps
+    ``sender_deleted``/``deleted_for_everyone`` plus
+    ``deleted_message_id``/``deleted_message_ids``; the older
+    evidentiary shape (``service="delete"`` + ``deleted_ids``)
+    is honoured too so an unstamped feed still tombstones.
+    """
+    stamped = meta.get("sender_deleted") is True or meta.get(
+        "deleted_for_everyone") is True
+    if not stamped and meta.get("service") != "delete":
+        return []
+    ids: list[str] = []
+    for key in ("deleted_message_ids", "deleted_ids"):
+        raw = meta.get(key)
+        if isinstance(raw, (list, tuple)):
+            ids += [str(x) for x in raw if str(x or "")]
+    single = str(meta.get("deleted_message_id") or "")
+    if single and single not in ids:
+        ids.insert(0, single)
+    seen: set[str] = set()
+    return [i for i in ids if not (i in seen or seen.add(i))]
+
+
 def ingest_message(message: Any, *,
                    store: MediaVaultStore | None = None,
                    sender_is_owner: bool = False) -> list[dict]:
@@ -508,7 +538,13 @@ def ingest_message(message: Any, *,
         meta = {}
     if not getattr(message, "incoming", False):
         return []
-    if meta.get("service") or meta.get("sender_is_bot") is True:
+    deleted_ids = _deleted_ids(meta)
+    if meta.get("sender_is_bot") is True:
+        return []
+    if meta.get("service") and not deleted_ids:
+        # Service traffic vaults nothing — except the delete
+        # feed itself, which every adapter stamps
+        # sender_deleted (service="delete" + deleted_ids).
         return []
     if not _ingest_enabled(meta):
         return []
@@ -523,20 +559,24 @@ def ingest_message(message: Any, *,
     outcomes: list[dict] = []
 
     # Sender-deleted event: no media rides it, the ref is the
-    # point. Tombstone (or plant the ban) and stop.
-    if meta.get("sender_deleted") is True or meta.get(
-            "deleted_for_everyone") is True:
-        deleted_id = str(meta.get("deleted_message_id") or "")
-        refs = [f"{chat_key}:{deleted_id}"] if deleted_id else []
-        # Album items carry :<index> suffixes: tombstone the
-        # slots that exist; the base ref alone plants the ban
-        # when the delete beat the download (no tombstone spam).
-        if deleted_id:
-            refs += [ref for i in range(_INGEST_MAX_ITEMS)
+    # point. Tombstone (or plant the ban) and stop. One event
+    # may carry many ids (Telegram MessageDeleted).
+    if deleted_ids:
+        refs = []
+        for deleted_id in deleted_ids:
+            base = f"{chat_key}:{deleted_id}"
+            # Album items carry :<index> suffixes: tombstone
+            # the slots that exist; the base ref alone plants
+            # the ban when the delete beat the download (no
+            # tombstone spam).
+            slots = [ref for i in range(_INGEST_MAX_ITEMS)
                      if s.by_source_ref(
-                         ref := f"{chat_key}:{deleted_id}:{i}")]
-            if len(refs) > 1 and s.by_source_ref(refs[0]) is None:
-                refs = refs[1:]
+                         ref := f"{base}:{i}")]
+            if slots and s.by_source_ref(base) is None:
+                refs += slots
+            else:
+                refs.append(base)
+                refs += slots
         for ref in refs:
             try:
                 entry = s.forget_by_source_ref(
@@ -699,6 +739,8 @@ def _usage() -> str:
         "resurrects; other people's media needs consent before it "
         "travels to another chat.\n\n"
         "• Timeline: `/mediavault timeline`\n"
+        "• One chat: `/mediavault chat <chat-key>`\n"
+        "• One sender: `/mediavault from <sender>`\n"
         "• Voice notes only: `/mediavault voices`\n"
         "• Search captions/transcripts: `/mediavault search price`\n"
         "• Vault a file: `/mediavault add <path> [caption]`\n"
@@ -740,6 +782,24 @@ def control_mediavault(tail: str = "", context: Any = None, *,
             lines += ["", *_buttons(rows[0]),
                       "• Search the vault: `/mediavault search "
                       "<words>`"]
+            return "\n".join(lines)
+        if verb in ("chat", "from"):
+            if not rest:
+                return (f"usage: /mediavault {verb} "
+                        + ("<chat-key>" if verb == "chat"
+                           else "<sender>"))
+            rows = s.timeline(
+                chat_key=rest if verb == "chat" else "",
+                sender=rest if verb == "from" else "")
+            if not rows:
+                return (f"🗄️ MediaVault is empty for "
+                        f"{verb} {rest} — nothing vaulted "
+                        "there yet.\n"
+                        "• Full timeline: `/mediavault timeline`")
+            lines = [f"🗄️ MediaVault {verb} {rest} "
+                     f"({len(rows)} shown)", ""]
+            lines += [_line(row) for row in rows]
+            lines += ["", *_buttons(rows[0])]
             return "\n".join(lines)
         if verb == "search":
             if not rest:

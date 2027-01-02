@@ -4344,6 +4344,13 @@ class WhatsAppAdapter(ChatAdapter):
                     message_id=mid, ts=ts,
                     meta={"service": "delete",
                           "deleted_ids": [mid],
+                          # MediaVault law stamp: a revoke is a
+                          # sender delete-for-everyone — the vault
+                          # tombstones it and bans resurrection.
+                          "sender_deleted": True,
+                          "deleted_for_everyone": True,
+                          "deleted_message_id": mid,
+                          "deleted_message_ids": [mid],
                           "by_user_id": str(
                               (obj.get("from") or {}).get("id")
                               or "")}))
