@@ -2738,6 +2738,120 @@ function markInlineVideo(player) {
   } catch (e) { return false; }
 }
 /* inlinevideo:end */
+/* pipvideo:start - pure picture-in-picture logic,
+ * node-tested by extraction, identical in both
+ * UIs. Videos played inline and in the video
+ * panel, but nothing offered picture-in-picture,
+ * so scrolling away or reading the reply a video
+ * prompted meant losing the picture, and keeping
+ * it meant fullscreen, which hides the chat. The
+ * plan names enter/exit only where the browser
+ * can really float this video (standard API, or
+ * Safari presentation mode where that is absent);
+ * no PiP means no button, never a dead one. A
+ * refused request is named, never thrown, and
+ * never breaks playback. */
+function pipPlan(player, doc) {
+  if (!player || typeof player !== "object" ||
+      player.tagName !== "VIDEO") return null;
+  if (player.disablePictureInPicture === true) {
+    return null;
+  }
+  if (doc && doc.pictureInPictureElement === player) {
+    return {action: "exit", via: "standard",
+      label: "Exit mini player"};
+  }
+  if (player.webkitPresentationMode ===
+      "picture-in-picture") {
+    return {action: "exit", via: "webkit",
+      label: "Exit mini player"};
+  }
+  if (typeof player.requestPictureInPicture ===
+        "function" &&
+      (!doc || doc.pictureInPictureEnabled !== false)) {
+    return {action: "enter", via: "standard",
+      label: "Mini player"};
+  }
+  if (typeof player.webkitSetPresentationMode ===
+        "function" &&
+      typeof player.webkitSupportsPresentationMode ===
+        "function") {
+    try {
+      if (player.webkitSupportsPresentationMode(
+          "picture-in-picture")) {
+        return {action: "enter", via: "webkit",
+          label: "Mini player"};
+      }
+    } catch (e) { /* no PiP here */ }
+  }
+  return null;
+}
+function togglePictureInPicture(player, doc) {
+  try {
+    var plan = pipPlan(player, doc);
+    if (!plan) return null;
+    var pending = null;
+    if (plan.via === "webkit") {
+      player.webkitSetPresentationMode(
+        plan.action === "enter" ?
+          "picture-in-picture" : "inline");
+    } else if (plan.action === "enter") {
+      pending = player.requestPictureInPicture();
+    } else if (doc &&
+        typeof doc.exitPictureInPicture ===
+          "function") {
+      pending = doc.exitPictureInPicture();
+    } else {
+      return null;
+    }
+    if (pending && typeof pending.catch ===
+        "function") {
+      pending.catch(function () { /* refused */ });
+    }
+    return plan.action;
+  } catch (e) { return null; }
+}
+function makePipButton(player) {
+  try {
+    if (typeof document === "undefined" ||
+        !document.createElement) return null;
+    var plan = pipPlan(player, document);
+    if (!plan) return null;
+    var btn = document.createElement("button");
+    btn.type = "button";
+    function paint() {
+      var now = pipPlan(player, document);
+      btn.textContent = now ? now.label :
+        "Mini player";
+      btn.setAttribute("aria-label",
+        (now && now.action === "exit" ?
+          "Exit mini player: return the video " +
+          "to the chat" :
+          "Mini player: float the video while " +
+          "you keep reading"));
+    }
+    paint();
+    btn.addEventListener("click", function () {
+      var done = togglePictureInPicture(
+        player, document);
+      if (!done) {
+        btn.textContent =
+          "Mini player unavailable";
+        setTimeout(paint, 2000);
+      }
+    });
+    if (player.addEventListener) {
+      player.addEventListener(
+        "enterpictureinpicture", paint);
+      player.addEventListener(
+        "leavepictureinpicture", paint);
+      player.addEventListener(
+        "webkitpresentationmodechanged", paint);
+    }
+    return btn;
+  } catch (e) { return null; }
+}
+/* pipvideo:end */
 /* oneplay:start - pure one-player logic,
  * node-tested by extraction, identical in both
  * UIs. Neither UI paused other media when a player
@@ -18918,13 +19032,16 @@ function panelCacheLive(id,entries,floor){
         (node.currentTime > 0 && !node.ended);
       if (!active) return;
       var speed = null;
+      var pip = null;
       if (node.parentNode &&
           node.parentNode.querySelector) {
         speed = node.parentNode.querySelector(
           '[data-inline-speed="' + key + '"]');
+        pip = node.parentNode.querySelector(
+          '[data-inline-pip="' + key + '"]');
       }
       inlinePlayerStash[key] = { node: node, speed: speed,
-        playing: !node.paused };
+        pip: pip, playing: !node.paused };
     });
     var plan = inlinePlayerAdoptPlan(
       Object.keys(inlinePlayerStash), chatTranscript);
@@ -19329,6 +19446,9 @@ function panelCacheLive(id,entries,floor){
       if (adoptedPlayer.speed) {
         bubble.appendChild(adoptedPlayer.speed);
       }
+      if (adoptedPlayer.pip) {
+        bubble.appendChild(adoptedPlayer.pip);
+      }
       if (opts && opts.entry && opts.entry.id) {
         tagEntryFocus(bubble, opts.entry.id);
       }
@@ -19363,6 +19483,7 @@ function panelCacheLive(id,entries,floor){
           ? blob.streamUrl : URL.createObjectURL(blob);
         var node;
         var speedBtn = null;
+        var pipBtn = null;
         var originEntry = (opts && opts.originEntry) ||
           (opts && opts.entry) || { role: role };
         var mediaLabel = mediaNodeLabel(
@@ -19400,6 +19521,7 @@ function panelCacheLive(id,entries,floor){
           node.controls = true;
           node.preload = "metadata";
           markInlineVideo(node);
+          pipBtn = makePipButton(node);
         } else {
           node = el("a", "chat-media-download",
             "Download " + name);
@@ -19415,6 +19537,10 @@ function panelCacheLive(id,entries,floor){
           "data-inline-speed",
           inlinePlayerKey(String(media.id), kind));
         if (speedBtn) bubble.appendChild(speedBtn);
+        if (pipBtn) pipBtn.setAttribute(
+          "data-inline-pip",
+          inlinePlayerKey(String(media.id), kind));
+        if (pipBtn) bubble.appendChild(pipBtn);
         if (opts && opts.entry && opts.entry.id) {
           tagEntryFocus(bubble, opts.entry.id);
         }
@@ -23890,6 +24016,8 @@ function viewFocusPlan(savedKey, view, keys) {
       })(row, player, state, play);
       div.appendChild(play);
       div.appendChild(player);
+      var pipBtn = makePipButton(player);
+      if (pipBtn) div.appendChild(pipBtn);
       div.appendChild(state);
       var dlState = document.createElement("span");
       dlState.textContent =
