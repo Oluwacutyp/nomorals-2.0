@@ -1767,35 +1767,85 @@ function deletedEntryText() {
   return "This message was deleted.";
 }
 function dedupeTranscriptEntries(entries) {
-  /* Duplicate entry ids collapse to one row:
-   * higher seq wins, then deleted over edited
-   * over plain (a stale copy never resurrects
-   * deleted or edited-out words), later copy
-   * wins ties. No-id local rows never merge.
+  /* Duplicate rows collapse to one: entry id
+   * for delivered rows, client_id for a pending
+   * send that has no entry id yet (a row
+   * carrying both bridges its id-only and
+   * client-only copies). Higher seq wins, then
+   * deleted over edited over plain (a stale
+   * copy never resurrects deleted or edited-out
+   * words), newer ts wins, then undelivered
+   * over queued over sending, later copy wins
+   * ties. Rows with neither id never merge.
    * First position is kept. */
   if (!Array.isArray(entries)) return entries;
-  var out = [], at = Object.create(null);
   function rank(e) {
     return e.deleted === true ? 2
       : e.edited === true ? 1 : 0;
   }
-  entries.forEach(function (e) {
-    if (!e || typeof e.id !== "string" ||
-        !/^[A-Za-z0-9_-]{1,128}$/.test(e.id)) {
-      out.push(e); return;
+  function pendingRank(e) {
+    return e.undelivered === true ? 3
+      : e.queued === true ? 2
+      : e.sending === true ? 1 : 0;
+  }
+  function num(v) {
+    return typeof v === "number" && isFinite(v)
+      ? v : 0;
+  }
+  function keys(e) {
+    var out = [];
+    if (!e || typeof e !== "object") return out;
+    if (typeof e.id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(e.id))
+      out.push("id:" + e.id);
+    if (typeof e.client_id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(e.client_id))
+      out.push("client:" + e.client_id);
+    return out;
+  }
+  /* Union-find over shared identity keys. */
+  var parent = entries.map(function (_, i) {
+    return i;
+  });
+  function find(i) {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
     }
-    if (at[e.id] === undefined) {
-      at[e.id] = out.length; out.push(e); return;
-    }
-    var kept = out[at[e.id]];
-    var seqNew = typeof e.seq === "number" &&
-      isFinite(e.seq) ? e.seq : 0;
-    var seqKept = typeof kept.seq === "number" &&
-      isFinite(kept.seq) ? kept.seq : 0;
-    if (seqNew > seqKept ||
-        (seqNew === seqKept &&
-         rank(e) >= rank(kept)))
-      out[at[e.id]] = e;
+    return i;
+  }
+  var seen = Object.create(null);
+  entries.forEach(function (e, i) {
+    keys(e).forEach(function (k) {
+      if (seen[k] === undefined) seen[k] = i;
+      else parent[find(i)] = find(seen[k]);
+    });
+  });
+  function beats(a, ai, b, bi) {
+    if (num(a.seq) !== num(b.seq))
+      return num(a.seq) > num(b.seq);
+    if (rank(a) !== rank(b))
+      return rank(a) > rank(b);
+    if (num(a.ts) !== num(b.ts))
+      return num(a.ts) > num(b.ts);
+    if (pendingRank(a) !== pendingRank(b))
+      return pendingRank(a) > pendingRank(b);
+    return ai > bi;
+  }
+  var winner = Object.create(null);
+  entries.forEach(function (e, i) {
+    var root = find(i);
+    if (winner[root] === undefined ||
+        beats(e, i, entries[winner[root]],
+          winner[root]))
+      winner[root] = i;
+  });
+  var out = [], done = Object.create(null);
+  entries.forEach(function (e, i) {
+    var root = find(i);
+    if (done[root]) return;
+    done[root] = true;
+    out.push(entries[winner[root]]);
   });
   return out;
 }
