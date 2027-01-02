@@ -1043,10 +1043,29 @@ class Archivist:
                                        f"cannot create directory: {exc}")
                         continue
                     if m.issym() or m.islnk():
-                        # link targets must stay inside
-                        if m.issym() and not self._within(
-                                level_root,
-                                Path(m.linkname.replace("\\", "/"))):
+                        # Link targets must stay inside, for BOTH
+                        # kinds: a hardlink to a file outside is a
+                        # write-through to that file once a later
+                        # member (or the owner) writes the landed
+                        # name. A symlink target resolves against
+                        # the link's own folder; a hardlink target
+                        # is archive-root relative and never
+                        # absolute. Links are created by hand —
+                        # the old plain-extract fallback for
+                        # Python < 3.12 (no filter kwarg) landed
+                        # unchecked hardlinks verbatim.
+                        linkname = m.linkname.replace("\\", "/")
+                        if m.issym():
+                            probe = (Path(linkname)
+                                     if Path(linkname).is_absolute()
+                                     else target.parent / linkname)
+                            inside = self._within(level_root, probe)
+                        else:
+                            inside = (
+                                not Path(linkname).is_absolute()
+                                and self._within(
+                                    level_root, Path(linkname)))
+                        if not inside:
                             self._skip(state, m.name,
                                        "link target escapes the "
                                        "destination")
@@ -1054,13 +1073,13 @@ class Archivist:
                         try:
                             target.parent.mkdir(parents=True,
                                                 exist_ok=True)
-                            tf.extract(m, level_root, filter="data")
-                        except TypeError:  # Python < 3.12
-                            try:
-                                tf.extract(m, level_root)
-                            except Exception as exc:  # noqa: BLE001
-                                self._skip(state, m.name,
-                                           f"link failed: {exc}")
+                            if target.is_symlink() or target.exists():
+                                target.unlink()
+                            if m.issym():
+                                os.symlink(linkname, target)
+                            else:
+                                os.link(level_root / linkname,
+                                        target)
                         except Exception as exc:  # noqa: BLE001
                             self._skip(state, m.name,
                                        f"link failed: {exc}")
