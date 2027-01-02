@@ -19036,13 +19036,20 @@ function richAngleDest(raw) {
     .replace(/"/g, "%22").replace(/'/g, "%27")
     .replace(/\\/g, "%5C");
 }
+/* A title may wrap over soft line breaks, the
+ * docs-excerpt shape ("[docs](url \"The full\ntitle
+ * here\")"): the break joins as one space, a blank
+ * line never does, and quote markers on a wrapped
+ * line are not title words. */
 function richLinkDestAt(s, i) {
   if (s.charAt(i) !== "(") return null;
   var m = s.slice(i).match(
-    /^\(\s*(?:<((?:[^<>\n]|\n(?![ \t]*\n))+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/);
+    /^\(\s*(?:<((?:[^<>\n]|\n(?![ \t]*\n))+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:"((?:[^"\n]|\n(?![ \t]*\n))*)"|'((?:[^'\n]|\n(?![ \t]*\n))*)'|\(((?:[^()\n]|\n(?![ \t]*\n))*)\)))?\s*\)/);
   if (!m) return null;
   return { href: m[1] ? richAngleDest(m[1]) : m[2],
-    title: m[3] || m[4] || m[5] || "",
+    title: (m[3] || m[4] || m[5] || "")
+      .replace(/\n[ \t]{0,3}>[ \t]?/g, " ")
+      .replace(/\s+/g, " ").trim(),
     length: m[0].length };
 }
 function richLinkedImageAt(s, i) {
@@ -20320,6 +20327,43 @@ function resolveRichRefs(text) {
     return tm ? (tm[1] !== undefined ? tm[1]
       : tm[2] !== undefined ? tm[2] : tm[3]) : null;
   }
+  /* A title may itself wrap over soft line breaks,
+   * opening on the definition line or the line after
+   * it and closing lines later: scanTitle joins the
+   * parts as one spaced phrase. A blank line, a fence
+   * or words after the closing mark break the binding,
+   * so an unclosed title never eats the document and
+   * a real quoted paragraph after a blank line stays
+   * words. Bounded, like every other construct. */
+  function scanTitle(fromIdx, first, close) {
+    var parts = [first], j;
+    for (j = fromIdx; j < lines.length &&
+         j < fromIdx + 10; j++) {
+      if (fenceLine[j]) return null;
+      var bare = richQuoteBare(lines[j])
+        .replace(/^[ \t]+/, "");
+      if (!bare.trim()) return null;
+      var cm = close === '"' ? bare.match(/^([^"]*)"[ \t]*$/)
+        : close === "'" ? bare.match(/^([^']*)'[ \t]*$/)
+        : bare.match(/^([^()]*)\)[ \t]*$/);
+      if (cm) {
+        parts.push(cm[1]);
+        return { title: parts.join(" ")
+          .replace(/\s+/g, " ").trim(), endIdx: j };
+      }
+      if (bare.indexOf(close) !== -1) return null;
+      parts.push(bare);
+      if (parts.join(" ").length > 1000) return null;
+    }
+    return null;
+  }
+  function titleOpen(om) {
+    return om[3] !== undefined
+      ? { first: om[3], close: '"' }
+      : om[4] !== undefined
+      ? { first: om[4], close: "'" }
+      : { first: om[5], close: ")" };
+  }
   for (i = 0; i < lines.length; i++) {
     defLine.push("");
     if (fenceLine[i] || wrapLine[i]) continue;
@@ -20349,7 +20393,7 @@ function resolveRichRefs(text) {
       ? defText.slice(defIndent + defLab.length).match(
         /^:[ \t]*(?:<([^<>\n]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/)
       : null;
-    var wrapIdx = -1;
+    var wrapIdx = -1, titleFrom = -1, titleTo = -1;
     if (!m && defLab && defLab.label.length >= 1 &&
         defLab.label.length <= 100 &&
         defLab.label.charAt(0) !== "^" &&
@@ -20361,6 +20405,37 @@ function resolveRichRefs(text) {
         /^[ \t]{0,3}(?:<([^<>\n]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/);
       if (m) wrapIdx = i + 1;
     }
+    if (!m && defLab && defLab.label.length >= 1 &&
+        defLab.label.length <= 100 &&
+        defLab.label.charAt(0) !== "^") {
+      /* The title opens on the destination line and
+       * closes lines later, or the destination wraps
+       * to the next line carrying an open title. */
+      var headText =
+        defText.slice(defIndent + defLab.length);
+      var om = headText.match(
+        /^:[ \t]*(?:<([^<>\n]+)>|((?:[^\s()]|\([^()\s]*\))+))[ \t]+(?:"([^"\n]*)|'([^'\n]*)|\(([^()\n]*))$/);
+      var scanFrom = Math.max(i, labelWrapIdx) + 1;
+      if (!om && labelWrapIdx < 0 &&
+          /^:[ \t]*$/.test(headText) &&
+          i + 1 < lines.length && !fenceLine[i + 1]) {
+        om = richQuoteBare(lines[i + 1]).match(
+          /^[ \t]{0,3}(?:<([^<>\n]+)>|((?:[^\s()]|\([^()\s]*\))+))[ \t]+(?:"([^"\n]*)|'([^'\n]*)|\(([^()\n]*))$/);
+        if (om) { wrapIdx = i + 1; scanFrom = i + 2; }
+      }
+      if (om) {
+        var opened = titleOpen(om);
+        var scanned = scanTitle(scanFrom,
+          opened.first, opened.close);
+        if (scanned) {
+          m = om;
+          m[3] = scanned.title;
+          m[4] = undefined; m[5] = undefined;
+          titleFrom = scanFrom;
+          titleTo = scanned.endIdx;
+        } else wrapIdx = -1;
+      }
+    }
     if (!m || defLab.label.charAt(0) === "^") continue;
     var href = safeRichHref(
       richAngleDest(m[1] || m[2]));
@@ -20371,14 +20446,32 @@ function resolveRichRefs(text) {
     if (!href) continue;
     var key = norm(defLab.label);
     if (!key || defs[key]) continue;
-    var titleIdx = -1;
     if (m[3] === undefined && m[4] === undefined &&
         m[5] === undefined) {
       var candIdx =
         Math.max(wrapIdx, labelWrapIdx, i) + 1;
       var candTitle = wrappedTitle(candIdx);
       if (candTitle !== null) {
-        m[3] = candTitle; titleIdx = candIdx;
+        m[3] = candTitle;
+        titleFrom = candIdx; titleTo = candIdx;
+      } else if (candIdx < lines.length &&
+          !fenceLine[candIdx]) {
+        var tom = richQuoteBare(lines[candIdx]).match(
+          /^[ \t]{0,3}(?:"([^"\n]*)|'([^'\n]*)|\(([^()\n]*))$/);
+        if (tom) {
+          var tOpened = tom[1] !== undefined
+            ? { first: tom[1], close: '"' }
+            : tom[2] !== undefined
+            ? { first: tom[2], close: "'" }
+            : { first: tom[3], close: ")" };
+          var tScanned = scanTitle(candIdx + 1,
+            tOpened.first, tOpened.close);
+          if (tScanned) {
+            m[3] = tScanned.title;
+            titleFrom = candIdx;
+            titleTo = tScanned.endIdx;
+          }
+        }
       }
     }
     defs[key] = { href: href,
@@ -20386,7 +20479,11 @@ function resolveRichRefs(text) {
     defLine[i] = key;
     if (labelWrapIdx >= 0) wrapLine[labelWrapIdx] = key;
     if (wrapIdx >= 0) wrapLine[wrapIdx] = key;
-    if (titleIdx >= 0) wrapLine[titleIdx] = key;
+    if (titleFrom >= 0) {
+      for (var ti = titleFrom; ti <= titleTo; ti++) {
+        wrapLine[ti] = key;
+      }
+    }
   }
   if (!Object.keys(defs).length) return s;
   var used = Object.create(null);
@@ -20424,7 +20521,7 @@ function resolveRichRefs(text) {
           linkedDest(destDef);
       });
     masked = masked.replace(
-      /\[!\[((?:[^\]\n]|\n(?!\n))*)\]\((https?:\/\/[^\s()]+(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?)\)\](?:[ \t]|[ \t]*\r?\n(?:[ \t]{0,3}>[ \t]?)*[ \t]*)?\[((?:[^\]\n]|\n(?!\n))*)\]/g,
+      /\[!\[((?:[^\]\n]|\n(?!\n))*)\]\((https?:\/\/[^\s()]+(?:\s+(?:\"(?:[^\"\n]|\n(?![ \t]*\n))*\"|'(?:[^'\n]|\n(?![ \t]*\n))*'))?)\)\](?:[ \t]|[ \t]*\r?\n(?:[ \t]{0,3}>[ \t]?)*[ \t]*)?\[((?:[^\]\n]|\n(?!\n))*)\]/g,
       function (whole, alt, imgPart, destId, offset,
           wholeLine) {
         if (offset > 0 && wholeLine[offset - 1] === "\\") {
