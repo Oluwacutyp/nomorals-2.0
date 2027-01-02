@@ -2887,6 +2887,54 @@ function charCapPlan(text) {
       charCapNum(CHAR_CAP - n) + " left." };
 }
 /* charcap:end */
+/* oneplay:start - pure one-player logic,
+ * node-tested by extraction, identical in both
+ * UIs. Neither UI paused other media when a player
+ * started: inline voice notes, inline video, the
+ * voice and video panels and the recorded-note
+ * preview were all independent, so tapping Play on
+ * a second voice note left the first talking over
+ * it until each was hunted down and paused by hand.
+ * The plan names exactly the other players that are
+ * really playing; paused players, junk and the
+ * target itself never count. One capture-phase
+ * "play" listener per UI pauses them (play does not
+ * bubble, so capture is what lets one listener
+ * cover every current and future player). */
+function onePlayPlan(target, players) {
+  if (!target || !players ||
+      typeof players.length !== "number") return [];
+  var pause = [];
+  for (var i = 0; i < players.length; i++) {
+    var p = players[i];
+    if (p && p !== target && p.paused === false &&
+        typeof p.pause === "function") pause.push(p);
+  }
+  return pause;
+}
+function pauseOtherPlayers(target) {
+  try {
+    if (!target || typeof document === "undefined" ||
+        !document.querySelectorAll) return 0;
+    var pause = onePlayPlan(target,
+      document.querySelectorAll("audio, video"));
+    pause.forEach(function (p) {
+      try { p.pause(); } catch (e) { /* stopped */ }
+    });
+    return pause.length;
+  } catch (e) { return 0; }
+}
+function wireOnePlay() {
+  try {
+    if (typeof document === "undefined" ||
+        !document.addEventListener) return false;
+    document.addEventListener("play", function (ev) {
+      pauseOtherPlayers(ev && ev.target);
+    }, true);
+    return true;
+  } catch (e) { return false; }
+}
+/* oneplay:end */
 /* motion:start - pure reduced-motion logic,
  * node-tested by extraction, identical in both
  * UIs. Every jump in both UIs animated a smooth
@@ -17990,7 +18038,7 @@ renderMedia(m,role,false,i===0?e:null,e.ts,e);});
 transcript.push(e);saveTranscript();refreshUnread(true);}
 loadTranscript();
 transcript.forEach(renderEntry);
-wireUnread();
+wireUnread();wireOnePlay();
 var replyCancelBtn=document.getElementById("replycancel");
 if(replyCancelBtn)replyCancelBtn.onclick=function(){clearReply();};
 var searchInput=document.getElementById("search");
