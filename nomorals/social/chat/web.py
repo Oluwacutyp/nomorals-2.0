@@ -28292,13 +28292,19 @@ class WebAdapter(ChatAdapter):
         # a cancel/resolve tombstone fired anyway at
         # the tick (the tombstone wins at intake), and
         # an id naming a retained entry would claim
-        # that entry's identity as its dedupe client_id.
+        # that entry's identity as its dedupe client_id,
+        # and an id a delivered record already holds
+        # rode as pending (cap-filling) then vanished
+        # at its due time unfired -- the delivered
+        # record is the proof it already fired.
         horizon = time.time() + \
             _SCHEDULED_MAX_AHEAD_SECONDS + 300
         reserved = set(self._outbox_cancelled) | \
             set(self._undelivered_resolved) | \
             {str(e.get("id") or "")
-             for e in self._transcript}
+             for e in self._transcript} | \
+            {str(r.get("client_id") or "")
+             for r in self._delivered}
         for raw_item in parsed["scheduled"]:
             if not isinstance(raw_item, dict):
                 quote_cleaned = True
@@ -28771,7 +28777,9 @@ class WebAdapter(ChatAdapter):
         # beyond-window rows filled the cap forever; a
         # reminder id a pending scheduled send already
         # holds fired second and deduped away silently;
-        # tombstoned / entry-naming ids never surface.
+        # tombstoned / entry-naming ids never surface;
+        # a delivered-naming id rode as pending then
+        # vanished at its due time unsurfaced.
         horizon = time.time() + \
             _SCHEDULED_MAX_AHEAD_SECONDS + 300
         reserved = set(self._outbox_cancelled) | \
@@ -28779,7 +28787,9 @@ class WebAdapter(ChatAdapter):
             {str(e.get("id") or "")
              for e in self._transcript} | \
             {str(i.get("id") or "")
-             for i in self._scheduled}
+             for i in self._scheduled} | \
+            {str(r.get("client_id") or "")
+             for r in self._delivered}
         raw_reminder_ids = {
             _clean_str(r.get("reminder_id"))
             for r in parsed["reminders"]
