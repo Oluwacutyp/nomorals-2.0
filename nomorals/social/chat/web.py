@@ -15983,7 +15983,9 @@ function scrollAnchorRestore(saved, rows) {
  * extraction, identical in both UIs. Fenced blocks and inline
  * code are split out of the raw reply text; the raw text itself
  * is never mutated, so search, export and quotes still see
- * exactly what Devon sent. Rendering builds nodes with
+ * exactly what Devon sent. A fence inside a closed
+ * block-level details section stays with its section so
+ * the fold holds the code. Rendering builds nodes with
  * textContent only — reply words are never parsed as HTML. */
 function codeLang(raw) {
   var s = String(raw === undefined || raw === null ? "" : raw)
@@ -15999,8 +16001,65 @@ function parseCodeSegments(text) {
       buf = [];
     }
   }
+  function fenceOpen(line) {
+    return line.match(/^\\s{0,3}`{3,}([^`]*)$/);
+  }
+  function fenceClose(line) {
+    return /^\\s{0,3}`{3,}\\s*$/.test(line);
+  }
+  function detailsDelta(line) {
+    var opens = (line.match(/<details\\b[^>]*>/gi) || [])
+      .length;
+    var closes = (line.match(/<\\/details\\s*>/gi) || [])
+      .length;
+    return opens - closes;
+  }
+  /* A closed block-level details section keeps its
+   * fences in the text segment, so the fold holds the
+   * code instead of the code escaping and the tags
+   * going literal. The lookahead is fence-aware: a
+   * close tag inside the folded code does not end the
+   * section, and an unclosed section never enters this
+   * mode, so its fence stays a plain code block. */
+  function detailsClosedAhead(idx) {
+    var depth = 0, inFence = false;
+    for (var j = idx; j < lines.length &&
+        j <= idx + 2000; j++) {
+      if (inFence) {
+        if (fenceClose(lines[j])) inFence = false;
+        continue;
+      }
+      if (depth > 0 && fenceOpen(lines[j])) {
+        inFence = true;
+        continue;
+      }
+      depth += detailsDelta(lines[j]);
+      if (depth <= 0) return true;
+    }
+    return false;
+  }
+  var detailsDepth = 0, detailsFence = false;
   for (var i = 0; i < lines.length; i++) {
-    var m = lines[i].match(/^\\s{0,3}`{3,}([^`]*)$/);
+    var line = lines[i];
+    if (detailsDepth > 0) {
+      buf.push(line);
+      if (detailsFence) {
+        if (fenceClose(line)) detailsFence = false;
+      } else if (fenceOpen(line)) {
+        detailsFence = true;
+      } else {
+        detailsDepth += detailsDelta(line);
+        if (detailsDepth < 0) detailsDepth = 0;
+      }
+      continue;
+    }
+    if (/^\\s{0,3}<details\\b/i.test(line) &&
+        detailsClosedAhead(i)) {
+      detailsDepth = Math.max(0, detailsDelta(line));
+      buf.push(line);
+      continue;
+    }
+    var m = fenceOpen(line);
     if (m) {
       flushText();
       var code = [];
@@ -16053,12 +16112,42 @@ function extractEntryCode(text) {
   var s = String(text === undefined || text === null ? "" : text)
     .slice(0, 20000);
   var out = [];
-  parseCodeSegments(s).forEach(function (seg) {
-    if (seg.type !== "code") return;
-    var code = String(seg.code || "").slice(0, 20000);
-    if (!code.trim()) return;
-    out.push({ lang: codeBlockLabel(seg.lang), code: code });
-  });
+  function collect(text, depth) {
+    parseCodeSegments(text).forEach(function (seg) {
+      if (seg.type === "code") {
+        var code = String(seg.code || "").slice(0, 20000);
+        if (!code.trim()) return;
+        out.push({ lang: codeBlockLabel(seg.lang),
+          code: code });
+        return;
+      }
+      if (depth >= 4 ||
+          !/<details\\b/i.test(seg.text || "")) return;
+      /* Folded code stayed in the text segment with
+       * its section. Drop close tags outside fences
+       * and look again: the section reads unclosed on
+       * the second pass, so its fence splits out and
+       * the panel still lists the snippet. Code lines
+       * themselves are never touched. */
+      var kept = [], inFence = false;
+      String(seg.text || "").split("\\n")
+        .forEach(function (line) {
+          if (inFence) {
+            kept.push(line);
+            if (/^\\s{0,3}`{3,}\\s*$/.test(line)) {
+              inFence = false;
+            }
+            return;
+          }
+          kept.push(line.replace(/<\\/details\\s*>/gi, ""));
+          if (/^\\s{0,3}`{3,}[^`]*$/.test(line)) {
+            inFence = true;
+          }
+        });
+      collect(kept.join("\\n"), depth + 1);
+    });
+  }
+  collect(s, 0);
   return out;
 }
 function buildCodePanel(entries, floor, query, tz,
@@ -16180,6 +16269,9 @@ function codeItemLabel(item) {
  * other than "open" are dropped, never carried over.
  * A glossary (term line, then ": definition" lines)
  * becomes a definition list tying term to meaning.
+ * A fenced code block inside a details section (or a
+ * quote) renders as code inside the fold, not as
+ * literal fence words.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 function safeRichHref(raw) {
@@ -16728,13 +16820,22 @@ function parseDetailsAt(lines, idx) {
   var open = lines[idx].match(/^\\s{0,3}<details\\b([^>]*)>/i);
   if (!open) return null;
   var isOpen = /(^|\\s)open(?=[\\s=]|$)/i.test(open[1] || "");
-  var depth = 0, j = idx, chunk = [];
+  var depth = 0, j = idx, chunk = [], inFence = false;
   while (j < lines.length) {
-    var opens = (lines[j].match(/<details\\b[^>]*>/gi) ||
-      []).length;
-    var closes = (lines[j].match(/<\\/details\\s*>/gi) ||
-      []).length;
-    depth += opens - closes;
+    if (inFence) {
+      if (/^\\s{0,3}`{3,}\\s*$/.test(lines[j])) {
+        inFence = false;
+      }
+    } else if (j > idx &&
+        /^\\s{0,3}`{3,}[^`]*$/.test(lines[j])) {
+      inFence = true;
+    } else {
+      var opens = (lines[j].match(/<details\\b[^>]*>/gi) ||
+        []).length;
+      var closes = (lines[j].match(/<\\/details\\s*>/gi) ||
+        []).length;
+      depth += opens - closes;
+    }
     chunk.push(lines[j]); j++;
     if (depth <= 0) break;
     if (chunk.length > 2000) return null;
@@ -16754,7 +16855,8 @@ function parseDetailsAt(lines, idx) {
   var summary = "Details";
   var sm = whole.match(
     /<summary\\b[^>]*>([\\s\\S]*?)<\\/summary\\s*>/i);
-  if (sm && !whole.slice(0, sm.index).trim()) {
+  if (sm && !whole.slice(0, sm.index).trim() &&
+      !/^\\s{0,3}`{3,}/m.test(whole.slice(0, sm.index))) {
     summary = sm[1].replace(/<[^>]*>/g, "")
       .replace(/\\s+/g, " ").trim().slice(0, 300) ||
       "Details";
@@ -17083,11 +17185,98 @@ function appendRichInline(parent, tokens, prefix, codeClass,
     }
   });
 }
+function copyCodeBlockText(code, btn) {
+  function done(ok) {
+    btn.textContent = typeof copyFeedbackText === "function"
+      ? copyFeedbackText(ok)
+      : (ok ? "Copied" : "Copy failed");
+    setTimeout(function () { btn.textContent = "Copy"; },
+      2500);
+  }
+  function fallback() {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = code;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand &&
+        document.execCommand("copy");
+      document.body.removeChild(ta);
+      done(!!ok);
+    } catch (e) { done(false); }
+  }
+  if (typeof navigator !== "undefined" &&
+      navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(code).then(
+      function () { done(true); }, fallback);
+  } else {
+    fallback();
+  }
+}
+function appendCodeBlock(parent, seg, prefix) {
+  var base = (prefix === "chat-rich-" ? "chat-" : "") +
+    "codeblock";
+  var sep = prefix === "chat-rich-" ? "-" : "";
+  var label = typeof codeBlockLabel === "function"
+    ? codeBlockLabel(seg.lang) : (seg.lang || "code");
+  var wrap = document.createElement("div");
+  wrap.className = base;
+  var head = document.createElement("div");
+  head.className = base + sep + "head";
+  var lang = document.createElement("span");
+  lang.className = base + sep + "lang";
+  lang.textContent = label;
+  head.appendChild(lang);
+  var btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = base + sep + "copy";
+  btn.textContent = "Copy";
+  if (btn.setAttribute) {
+    btn.setAttribute("aria-label",
+      "Copy " + label + " code");
+  }
+  btn.addEventListener("click", function () {
+    copyCodeBlockText(seg.code, btn);
+  });
+  head.appendChild(btn);
+  wrap.appendChild(head);
+  var pre = document.createElement("pre");
+  pre.className = base + sep + "pre";
+  var code = document.createElement("code");
+  code.textContent = seg.code;
+  pre.appendChild(code);
+  wrap.appendChild(pre);
+  parent.appendChild(wrap);
+}
 function appendRichBlocks(parent, text, prefix, codeClass,
     fnCtx) {
   if (!fnCtx) {
     fnCtx = { id: "richfn" +
         Math.random().toString(36).slice(2, 10), seen: {} };
+  }
+  /* A fence that reached rich rendering -- inside a
+   * details fold, a quote, an alert or a definition --
+   * renders as a code block here instead of literal
+   * fence words. A fence inside a closed details
+   * section stays in its text segment (no code segment
+   * at this level), so this only fires where the code
+   * really is at this level and always terminates. */
+  var segments = typeof parseCodeSegments === "function"
+    ? parseCodeSegments(text) : null;
+  if (segments && segments.some(function (seg) {
+        return seg.type === "code"; })) {
+    segments.forEach(function (seg) {
+      if (seg.type === "code") {
+        appendCodeBlock(parent, seg, prefix);
+      } else if (seg.text) {
+        appendRichBlocks(parent, seg.text, prefix,
+          codeClass, fnCtx);
+      }
+    });
+    return;
   }
   parseRichBlocks(text).forEach(function (b) {
     if (b.type === "rule") {
