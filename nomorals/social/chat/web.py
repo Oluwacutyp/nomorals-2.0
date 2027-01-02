@@ -2642,7 +2642,10 @@ function scheduledCleanList(raw) {
      * row; a stale copy never blocks it. */
     if (seen[clean.id] !== undefined) {
       if ((clean.created_ts || 0) >
-          (out[seen[clean.id]].created_ts || 0)) {
+          (out[seen[clean.id]].created_ts || 0) ||
+          (clean.created_ts &&
+           clean.created_ts ===
+           out[seen[clean.id]].created_ts)) {
         out[seen[clean.id]] = clean;
       }
       continue;
@@ -9398,10 +9401,15 @@ function cleanPins(raw) {
     if (!pin) return;
     /* Duplicate ids keep the newest pinned
      * row; a stale deleted copy never blocks
-     * the honest pin. */
+     * the honest pin; a same-second
+     * tie lets the later row win,
+     * a missing time keeps the first. */
     if (seen[pin.id] !== undefined) {
       if ((pin.pinned_ts || 0) >
-          (out[seen[pin.id]].pinned_ts || 0)) {
+          (out[seen[pin.id]].pinned_ts || 0) ||
+          (pin.pinned_ts &&
+           pin.pinned_ts ===
+           out[seen[pin.id]].pinned_ts)) {
         out[seen[pin.id]] = pin;
       }
       return;
@@ -9672,7 +9680,10 @@ function cleanSaved(raw) {
             (kept.saved_ts || 0) ||
           ((saved.saved_ts || 0) ===
             (kept.saved_ts || 0) &&
-           (saved.seq || 0) > (kept.seq || 0))) {
+           ((saved.seq || 0) > (kept.seq || 0) ||
+            (saved.saved_ts &&
+             (saved.seq || 0) ===
+             (kept.seq || 0))))) {
         out[seen[saved.id]] = saved;
       }
       return;
@@ -9948,7 +9959,10 @@ function cleanReminders(raw) {
     if (seen[reminder.reminder_id] !== undefined) {
       var kept = out[seen[reminder.reminder_id]];
       if ((reminder.created_ts || 0) >
-          (kept.created_ts || 0)) {
+          (kept.created_ts || 0) ||
+          (reminder.created_ts &&
+           reminder.created_ts ===
+           kept.created_ts)) {
         out[seen[reminder.reminder_id]] = reminder;
       }
       return;
@@ -11206,7 +11220,10 @@ function cleanReactions(raw) {
      * replacement. */
     if (seen[r.id] !== undefined) {
       if ((r.reacted_ts || 0) >
-          (out[seen[r.id]].reacted_ts || 0)) {
+          (out[seen[r.id]].reacted_ts || 0) ||
+          (r.reacted_ts &&
+           r.reacted_ts ===
+           out[seen[r.id]].reacted_ts)) {
         out[seen[r.id]] = r;
       }
       return;
@@ -12298,7 +12315,8 @@ function cleanSyncedUndelivered(raw) {
     /* Duplicate id: the newest failure wins. */
     if (seen[item.client_id] !== undefined) {
       var kept = out[seen[item.client_id]];
-      if ((item.ts || 0) > (kept.ts || 0)) {
+      if ((item.ts || 0) > (kept.ts || 0) ||
+          (item.ts && item.ts === kept.ts)) {
         out[seen[item.client_id]] = item;
       }
       return;
@@ -27318,8 +27336,8 @@ def _clean_synced_undelivered(
             if held is None:
                 seen[item["client_id"]] = len(out)
                 out.append(item)
-            elif float(item.get("ts") or 0) > \
-                    float(out[held].get("ts") or 0):
+            elif float(item.get("ts") or 0) >= \
+                    float(out[held].get("ts") or 0) and float(item.get("ts") or 0):
                 out[held] = item
     # Earliest failed first, like the register
     # sort, before the load cap.
@@ -31010,9 +31028,9 @@ class WebAdapter(ChatAdapter):
                     seen_pins[pin_id] = len(pins)
                     pins.append(pin_record)
                 elif float(pin_record.get(
-                        "pinned_ts") or 0) > float(
+                        "pinned_ts") or 0) >= float(
                         pins[held_pin].get(
-                            "pinned_ts") or 0):
+                            "pinned_ts") or 0) and float(pin_record.get("pinned_ts") or 0):
                     pins[held_pin] = pin_record
         self._pins = pins
         saved: list[dict[str, Any]] = []
@@ -31043,9 +31061,9 @@ class WebAdapter(ChatAdapter):
                     seen_saved[saved_id] = len(saved)
                     saved.append(saved_record)
                 elif float(saved_record.get(
-                        "saved_ts") or 0) > float(
+                        "saved_ts") or 0) >= float(
                         saved[held_saved].get(
-                            "saved_ts") or 0):
+                            "saved_ts") or 0) and float(saved_record.get("saved_ts") or 0):
                     saved[held_saved] = saved_record
         self._saved = saved
         favourites: list[dict[str, Any]] = []
@@ -31069,9 +31087,9 @@ class WebAdapter(ChatAdapter):
                         len(favourites)
                     favourites.append(fav_record)
                 elif float(fav_record.get(
-                        "pinned_ts") or 0) > float(
+                        "pinned_ts") or 0) >= float(
                         favourites[held_fav].get(
-                            "pinned_ts") or 0):
+                            "pinned_ts") or 0) and float(fav_record.get("pinned_ts") or 0):
                     favourites[held_fav] = fav_record
         self._favourites = favourites
         recents: list[dict[str, Any]] = []
@@ -31096,9 +31114,9 @@ class WebAdapter(ChatAdapter):
                         len(recents)
                     recents.append(recent_record)
                 elif float(recent_record.get(
-                        "visited_ts") or 0) > float(
+                        "visited_ts") or 0) >= float(
                         recents[held_recent].get(
-                            "visited_ts") or 0):
+                            "visited_ts") or 0) and float(recent_record.get("visited_ts") or 0):
                     recents[held_recent] = recent_record
         self._recents = recents
         self._current_place = \
@@ -31129,9 +31147,9 @@ class WebAdapter(ChatAdapter):
                         len(emoji_recents)
                     emoji_recents.append(emoji_record)
                 elif float(emoji_record.get(
-                        "picked_ts") or 0) > float(
+                        "picked_ts") or 0) >= float(
                         emoji_recents[held_emoji].get(
-                            "picked_ts") or 0):
+                            "picked_ts") or 0) and float(emoji_record.get("picked_ts") or 0):
                     emoji_recents[held_emoji] = \
                         emoji_record
         self._emoji_recents = [
@@ -31196,9 +31214,9 @@ class WebAdapter(ChatAdapter):
                         len(reactions)
                     reactions.append(reaction_record)
                 elif float(reaction_record.get(
-                        "reacted_ts") or 0) > float(
+                        "reacted_ts") or 0) >= float(
                         reactions[held_react].get(
-                            "reacted_ts") or 0):
+                            "reacted_ts") or 0) and float(reaction_record.get("reacted_ts") or 0):
                     reactions[held_react] = \
                         reaction_record
         self._reactions = reactions
@@ -31833,9 +31851,10 @@ class WebAdapter(ChatAdapter):
                 items.append(item)
             else:
                 quote_cleaned = True
-                if float(item.get("created_ts") or 0) > \
+                if float(item.get("created_ts") or 0) >= \
                         float(items[held_sched].get(
-                            "created_ts") or 0):
+                            "created_ts") or 0) and \
+                        float(item.get("created_ts") or 0):
                     items[held_sched] = item
         items.sort(key=lambda i: i["send_at"])
         self._scheduled = items[:_MAX_SCHEDULED or 50]
@@ -32343,9 +32362,9 @@ class WebAdapter(ChatAdapter):
             else:
                 cleaned = True
                 if float(record.get(
-                        "created_ts") or 0) > float(
+                        "created_ts") or 0) >= float(
                         items[held_rem].get(
-                            "created_ts") or 0):
+                            "created_ts") or 0) and float(record.get("created_ts") or 0):
                     items[held_rem] = record
         items.sort(key=lambda i: i["remind_at"])
         self._reminders = items[:_MAX_REMINDERS or 50]

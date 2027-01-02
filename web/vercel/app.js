@@ -2651,7 +2651,10 @@ function scheduledCleanList(raw) {
      * row; a stale copy never blocks it. */
     if (seen[clean.id] !== undefined) {
       if ((clean.created_ts || 0) >
-          (out[seen[clean.id]].created_ts || 0)) {
+          (out[seen[clean.id]].created_ts || 0) ||
+          (clean.created_ts &&
+           clean.created_ts ===
+           out[seen[clean.id]].created_ts)) {
         out[seen[clean.id]] = clean;
       }
       continue;
@@ -9407,10 +9410,15 @@ function cleanPins(raw) {
     if (!pin) return;
     /* Duplicate ids keep the newest pinned
      * row; a stale deleted copy never blocks
-     * the honest pin. */
+     * the honest pin; a same-second
+     * tie lets the later row win,
+     * a missing time keeps the first. */
     if (seen[pin.id] !== undefined) {
       if ((pin.pinned_ts || 0) >
-          (out[seen[pin.id]].pinned_ts || 0)) {
+          (out[seen[pin.id]].pinned_ts || 0) ||
+          (pin.pinned_ts &&
+           pin.pinned_ts ===
+           out[seen[pin.id]].pinned_ts)) {
         out[seen[pin.id]] = pin;
       }
       return;
@@ -9681,7 +9689,10 @@ function cleanSaved(raw) {
             (kept.saved_ts || 0) ||
           ((saved.saved_ts || 0) ===
             (kept.saved_ts || 0) &&
-           (saved.seq || 0) > (kept.seq || 0))) {
+           ((saved.seq || 0) > (kept.seq || 0) ||
+            (saved.saved_ts &&
+             (saved.seq || 0) ===
+             (kept.seq || 0))))) {
         out[seen[saved.id]] = saved;
       }
       return;
@@ -9957,7 +9968,10 @@ function cleanReminders(raw) {
     if (seen[reminder.reminder_id] !== undefined) {
       var kept = out[seen[reminder.reminder_id]];
       if ((reminder.created_ts || 0) >
-          (kept.created_ts || 0)) {
+          (kept.created_ts || 0) ||
+          (reminder.created_ts &&
+           reminder.created_ts ===
+           kept.created_ts)) {
         out[seen[reminder.reminder_id]] = reminder;
       }
       return;
@@ -11215,7 +11229,10 @@ function cleanReactions(raw) {
      * replacement. */
     if (seen[r.id] !== undefined) {
       if ((r.reacted_ts || 0) >
-          (out[seen[r.id]].reacted_ts || 0)) {
+          (out[seen[r.id]].reacted_ts || 0) ||
+          (r.reacted_ts &&
+           r.reacted_ts ===
+           out[seen[r.id]].reacted_ts)) {
         out[seen[r.id]] = r;
       }
       return;
@@ -12307,7 +12324,8 @@ function cleanSyncedUndelivered(raw) {
     /* Duplicate id: the newest failure wins. */
     if (seen[item.client_id] !== undefined) {
       var kept = out[seen[item.client_id]];
-      if ((item.ts || 0) > (kept.ts || 0)) {
+      if ((item.ts || 0) > (kept.ts || 0) ||
+          (item.ts && item.ts === kept.ts)) {
         out[seen[item.client_id]] = item;
       }
       return;
