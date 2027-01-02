@@ -177,7 +177,7 @@ console.log(JSON.stringify(out));
     def test_resolver_wiring_both_uis(self):
         for source in (JS, CONSOLE):
             self.assertIn("function resolveRichRefs", source)
-            self.assertIn("resolveRichRefs(String(", source)
+            self.assertIn("richBlockHtml(text)", source)
             self.assertIn("s = resolveRichRefs(s)", source)
 
 

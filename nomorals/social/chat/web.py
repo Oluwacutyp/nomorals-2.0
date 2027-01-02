@@ -2237,6 +2237,9 @@ function readAloudSpeechText(raw) {
     ? maskCodeFences(text, " Code block skipped. ")
     : text.replace(/```[\\s\\S]*?(```|$)/g,
         " Code block skipped. ");
+  text = text.replace(
+    /<(script|style)\\b[^<>]*>[\\s\\S]*?<\\/\\1\\s*>/gi,
+    " ");
   var speechCode = [];
   text = text.replace(/``([\\s\\S]*?)``|`([^`]+)`/g,
     function (whole, dbl, sgl) {
@@ -15935,6 +15938,9 @@ function extractEntryLinks(text) {
   var codeSpans = [];
   s = richMaskCodeSpans(s, codeSpans)
     .replace(/\\u0000[0-9]+\\u0000/g, " ");
+  s = s.replace(
+    /<(script|style)\\b[^<>]*>[\\s\\S]*?<\\/\\1\\s*>/gi,
+    " ");
   s = resolveRichRefs(s);
   /* Nothing inside a spoiler lists: the panel must
    * not reveal a destination or label the reader
@@ -16738,6 +16744,12 @@ function codeItemLabel(item) {
  * only href/src/alt/title read and every other
  * attribute dropped; unsafe destinations keep only
  * their label words and unknown tags stay literal.
+ * A safe block HTML subset (headings, paragraphs,
+ * lists, quotes, tables, definition lists, rules,
+ * figure captions) converts to the same blocks as
+ * markdown when a block tag starts a line; script
+ * and style contents drop whole, prose mentions
+ * and code spans stay literal.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 /* HTML entities a model emits when it copies from a web
@@ -17543,7 +17555,6 @@ function parseTableAt(lines, idx) {
   var header = splitTableRow(headLine);
   var delim = splitTableRow(delimLine);
   if (!header.length || header.length !== delim.length) return null;
-  if (!header.some(function (c) { return c; })) return null;
   var align = [];
   for (var k = 0; k < delim.length; k++) {
     var a = tableAlign(delim[k]);
@@ -17870,10 +17881,177 @@ function parseDefListAt(lines, idx) {
   return { block: { type: "deflist", items: items },
     next: j };
 }
+/* Block-level HTML a model copies from a web page:
+ * headings, paragraphs, lists, quotes, tables,
+ * definition lists, rules and figure captions convert
+ * to the same blocks as markdown, with every attribute
+ * dropped except an ordered-list start. Script and
+ * style contents are dropped whole. Conversion only
+ * fires when a block tag starts a line, so prose that
+ * merely mentions a tag stays literal, and code spans
+ * are masked first so their words never convert.
+ * Inline HTML inside the converted blocks still goes
+ * through the inline subset above. */
+function richHtmlTable(inner) {
+  var rows = [];
+  inner.replace(
+    /<tr\\b[^<>]*>([\\s\\S]*?)<\\/tr\\s*>/gi,
+    function (whole, rowHtml) {
+      var cells = [], heads = 0;
+      rowHtml.replace(
+        /<(th|td)\\b[^<>]*>([\\s\\S]*?)<\\/\\1\\s*>/gi,
+        function (w, kind, cell) {
+          if (kind.toLowerCase() === "th") heads++;
+          cells.push(cell
+            .replace(/<\\/?(p|div|br)\\b[^<>]*>/gi, " ")
+            .replace(/\\s*\\n\\s*/g, " ").trim()
+            .replace(/\\|/g, "\\\\|"));
+          return w;
+        });
+      if (cells.length)
+        rows.push({ cells: cells, heads: heads });
+      return whole;
+    });
+  if (!rows.length) return "\\n\\n";
+  var capM = inner.match(
+    /<caption\\b[^<>]*>([\\s\\S]*?)<\\/caption\\s*>/i);
+  var caption = capM ? capM[1].trim() : "";
+  var width = 0, r, c;
+  for (r = 0; r < rows.length; r++)
+    width = Math.max(width, rows[r].cells.length);
+  function pad(cells) {
+    var out = cells.slice(0, width);
+    while (out.length < width) out.push("");
+    return out;
+  }
+  var header, body;
+  if (rows[0].heads) {
+    header = pad(rows[0].cells);
+    body = rows.slice(1);
+  } else {
+    header = pad([]);
+    body = rows;
+  }
+  var delim = [];
+  for (c = 0; c < width; c++) delim.push("---");
+  var lines = ["| " + header.join(" | ") + " |",
+    "| " + delim.join(" | ") + " |"];
+  for (r = 0; r < body.length; r++)
+    lines.push("| " + pad(body[r].cells).join(" | ") +
+      " |");
+  return "\\n\\n" +
+    (caption ? caption + "\\n\\n" : "") +
+    lines.join("\\n") + "\\n\\n";
+}
+function richHtmlQuotes(s) {
+  var out = "", rest = s;
+  while (true) {
+    var m = rest.match(/<blockquote\\b[^<>]*>/i);
+    if (!m) return out + rest;
+    var start = m.index, depth = 1;
+    var end = -1, closeEnd = -1, t;
+    var re = /<\\/?blockquote\\b[^<>]*>/gi;
+    re.lastIndex = start + m[0].length;
+    while ((t = re.exec(rest))) {
+      if (t[0].charAt(1) === "/") {
+        depth--;
+        if (!depth) {
+          end = t.index;
+          closeEnd = t.index + t[0].length;
+          break;
+        }
+      } else depth++;
+    }
+    if (end === -1) return out + rest;
+    var inner = richHtmlQuotes(
+      rest.slice(start + m[0].length, end)).trim();
+    var quoted = inner.split("\\n").map(function (line) {
+      return line.trim() ? "> " + line : ">";
+    }).join("\\n");
+    out += rest.slice(0, start) + "\\n\\n" + quoted +
+      "\\n\\n";
+    rest = rest.slice(closeEnd);
+  }
+}
+function richBlockHtml(text) {
+  var s = String(
+    text === undefined || text === null ? "" : text);
+  if (!/(^|\\n)[ \\t]{0,3}<\\/?(h[1-6]|p|ul|ol|li|blockquote|table|dl|div|section|article|main|header|footer|figure|figcaption|hr)\\b/i
+      .test(s)) return s;
+  var spans = [];
+  s = s.replace(/(`+)([\\s\\S]*?)\\1/g, function (whole) {
+    spans.push(whole);
+    return "\\uE004" + (spans.length - 1) + "\\uE005";
+  });
+  s = s.replace(
+    /<(script|style)\\b[^<>]*>[\\s\\S]*?<\\/\\1\\s*>/gi,
+    "\\n\\n");
+  s = s.replace(
+    /<table\\b[^<>]*>([\\s\\S]*?)<\\/table\\s*>/gi,
+    function (whole, inner) {
+      return richHtmlTable(inner);
+    });
+  var lists = [];
+  s = s.replace(/<\\/?([a-z][a-z0-9]*)\\b([^<>]*)>/gi,
+    function (whole, rawTag, attrs) {
+      var tag = rawTag.toLowerCase();
+      var closing = whole.charAt(1) === "/";
+      if (/^h[1-6]$/.test(tag))
+        return closing ? "\\n\\n"
+          : "\\n\\n" +
+            "######".slice(0, Number(tag.charAt(1))) +
+            " ";
+      if (tag === "hr") return "\\n\\n---\\n\\n";
+      if (tag === "ul" || tag === "ol") {
+        if (closing) {
+          lists.pop();
+          return lists.length ? "" : "\\n\\n";
+        }
+        var start = 1;
+        var sm = attrs.match(
+          /\\bstart\\s*=\\s*["']?([0-9]{1,9})/i);
+        if (sm) start = parseInt(sm[1], 10);
+        lists.push({ ordered: tag === "ol",
+          next: start });
+        return "";
+      }
+      if (tag === "li") {
+        if (closing) return "";
+        var indent = "";
+        for (var d = 1; d < lists.length; d++)
+          indent += "  ";
+        var top = lists[lists.length - 1];
+        if (top && top.ordered)
+          return "\\n" + indent + (top.next++) + ". ";
+        return "\\n" + indent + "- ";
+      }
+      if (tag === "input") {
+        if (/\\btype\\s*=\\s*["']?checkbox/i.test(attrs))
+          return /\\bchecked\\b/i.test(attrs)
+            ? "[x] " : "[ ] ";
+        return "";
+      }
+      if (tag === "dl") return "\\n\\n";
+      if (tag === "dt") return closing ? "\\n" : "\\n\\n";
+      if (tag === "dd") return closing ? "\\n" : ": ";
+      if (["p", "div", "section", "article", "main",
+          "header", "footer", "figure", "figcaption",
+          "aside", "nav", "address"]
+          .indexOf(tag) !== -1)
+        return lists.length ? " " : "\\n\\n";
+      return whole;
+    });
+  s = richHtmlQuotes(s);
+  s = s.replace(/\\uE004([0-9]+)\\uE005/g,
+    function (whole, idx) {
+      var span = spans[Number(idx)];
+      return span === undefined ? whole : span;
+    });
+  return s;
+}
 function parseRichBlocks(text, keepMarkers) {
-  var fn = extractRichFootnotes(resolveRichRefs(String(
-    text === undefined || text === null ? "" : text)),
-    keepMarkers);
+  var fn = extractRichFootnotes(resolveRichRefs(
+    richBlockHtml(text)), keepMarkers);
   var s = fn.text;
   var lines = s.split("\\n"), out = [], i = 0;
   function isBlockStart(line) {
