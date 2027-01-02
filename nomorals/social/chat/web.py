@@ -26677,9 +26677,48 @@ class WebAdapter(ChatAdapter):
                     rec["quote"] = quote
                 delivered.append(rec)
         self._delivered = delivered[-(_MAX_DEDUPE_IDS or 500):]
-        self._transcript_seq = max(
-            seq, entries[-1]["seq"] if entries else 0,
-            updates[-1]["seq"] if updates else 0)
+        # Seq identity law: the stored seq (plus retained
+        # entries, if it lagged) is the latest real seq.
+        # A persisted update past it inflated the
+        # transcript seq itself, a future read_seq then
+        # suppressed unread for messages not yet recorded
+        # (max-merge refused the real read), and a
+        # delivered record naming the future entry the
+        # inflated seq minted next answered a real send
+        # as an already-delivered duplicate. Future
+        # updates/delivered rows drop, the read seq
+        # clamps to the latest real seq; honest rows
+        # (aged-out delivered included) stand.
+        base_seq = max(
+            seq, entries[-1]["seq"] if entries else 0)
+        kept_updates = [
+            u for u in updates
+            if int(u["seq"]) <= base_seq
+            and int(u["entry"]["seq"]) <= base_seq]
+        seq_healed = len(kept_updates) != len(updates)
+        updates = kept_updates
+        self._transcript_updates = updates
+
+        def _future_entry_id(entry_id: str) -> bool:
+            future = re.fullmatch(r"t-(\d+)", entry_id)
+            return future is not None and \
+                str(int(future.group(1))) == \
+                future.group(1) and \
+                int(future.group(1)) > base_seq
+
+        kept_delivered = [
+            r for r in self._delivered
+            if int(r["seq"]) <= base_seq
+            and not _future_entry_id(
+                str(r.get("entry_id") or ""))]
+        seq_healed = seq_healed or \
+            len(kept_delivered) != len(self._delivered)
+        self._delivered = kept_delivered
+        if self._read_seq is not None and \
+                self._read_seq > base_seq:
+            self._read_seq = base_seq
+            seq_healed = True
+        self._transcript_seq = base_seq
         self._transcript_epoch = max(0, epoch)
         draft_before = json.dumps(
             self._composer_draft, sort_keys=True)
@@ -26691,7 +26730,7 @@ class WebAdapter(ChatAdapter):
         # A load-time trim (or a draft quote whose target
         # is no longer retained) must not leave the stale
         # words in the store until the next persist.
-        if trimmed or copies_rebuilt or \
+        if trimmed or copies_rebuilt or seq_healed or \
                 draft_before != json.dumps(
                     self._composer_draft, sort_keys=True):
             self._persist_transcript_locked()
