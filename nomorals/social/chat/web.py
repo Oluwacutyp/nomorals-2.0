@@ -25326,6 +25326,8 @@ class WebAdapter(ChatAdapter):
                 self._load_transcript_locked()
                 self._load_scheduled_locked()
                 self._load_reminders_locked()
+                if self._heal_preview_identity_locked():
+                    self._persist_transcript_locked()
         if self.media_dir:
             with self._lock:
                 self._load_media_store_locked(sweep_orphans=True)
@@ -28794,6 +28796,47 @@ class WebAdapter(ChatAdapter):
                     self._draft_snapshot_locked(),
                 **base}
 
+    def _heal_preview_identity_locked(self) -> bool:
+        """Drop synced previews naming a dead/other identity.
+
+        Queued (outbox) and failed (undelivered) previews
+        share the send-id namespace with tombstones,
+        delivered dedupe records, pending scheduled sends
+        and reminders. A persisted store could load a
+        preview under its own cancel/resolve tombstone
+        (shown queued/failed, refused at intake or
+        resurrecting a dismissal), a delivered id, or both
+        previews for one id. The failed record is the
+        later state, so it wins over the stale queued
+        preview. Returns True when a row dropped. Lock
+        held.
+        """
+        dead = set(self._outbox_cancelled) | \
+            set(self._undelivered_resolved) | \
+            {str(r.get("client_id") or "")
+             for r in self._delivered} | \
+            {str(i.get("id") or "")
+             for i in self._scheduled} | \
+            {str(r.get("reminder_id") or "")
+             for r in self._reminders}
+        undelivered_ids = {
+            str(i.get("client_id") or "")
+            for i in self._undelivered_items}
+        kept_outbox = [
+            i for i in self._outbox_items
+            if i["client_id"] not in dead
+            and i["client_id"] not in undelivered_ids]
+        kept_undelivered = [
+            i for i in self._undelivered_items
+            if i["client_id"] not in dead]
+        changed = (
+            len(kept_outbox) != len(self._outbox_items)
+            or len(kept_undelivered)
+            != len(self._undelivered_items))
+        self._outbox_items = kept_outbox
+        self._undelivered_items = kept_undelivered
+        return changed
+
     def _outbox_snapshot_locked(
             self) -> dict[str, Any]:
         return {
@@ -28914,6 +28957,17 @@ class WebAdapter(ChatAdapter):
                              "was cancelled on "
                              "another device — it "
                              "will not be sent",
+                    **self._outbox_snapshot_locked()}
+            if raw_action == "register" and any(
+                    i["client_id"] == raw_client_id
+                    for i in self._undelivered_items):
+                return 409, {
+                    "ok": False,
+                    "code": "undelivered_exists",
+                    "error": "that message already "
+                             "failed and is held as a "
+                             "failed send — it cannot "
+                             "also queue",
                     **self._outbox_snapshot_locked()}
             if raw_action == "register":
                 assert item is not None
@@ -29041,7 +29095,46 @@ class WebAdapter(ChatAdapter):
                              "only); nothing was "
                              "changed"}
         with self._lock:
+            if raw_action == "resolve" and (
+                    raw_client_id in self._send_claims
+                    or any(r["client_id"] == raw_client_id
+                           for r in self._delivered)
+                    or any(i["client_id"] == raw_client_id
+                           for i in self._outbox_items)
+                    or self._send_id_refusal_locked(
+                        raw_client_id)
+                    == "send_id_reserved"):
+                # Resolve tombstones the id at intake: a
+                # live identity (queued, sending, delivered,
+                # pending scheduled/reminder) must never be
+                # dismissed as a failed send -- the queued
+                # retry would refuse while its preview
+                # showed queued, and a scheduled/reminder
+                # row would drop silently on restart.
+                return 409, {
+                    "ok": False,
+                    "code": "undelivered_not_failed",
+                    "error": "that send is not a failed "
+                             "send — it is queued, "
+                             "sending, delivered, or "
+                             "pending, so it cannot be "
+                             "dismissed here",
+                    **self.
+                    _undelivered_snapshot_locked()}
             if raw_action == "register":
+                if raw_client_id in \
+                        self._outbox_cancelled or any(
+                        i["client_id"] == raw_client_id
+                        for i in self._outbox_items):
+                    return 409, {
+                        "ok": False,
+                        "code": "outbox_exists",
+                        "error": "that message is "
+                                 "queued or was "
+                                 "cancelled — it is not "
+                                 "a failed send",
+                        **self.
+                        _undelivered_snapshot_locked()}
                 if raw_client_id in \
                         self._undelivered_resolved:
                     return 409, {
