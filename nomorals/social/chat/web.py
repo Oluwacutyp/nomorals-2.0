@@ -20402,7 +20402,7 @@ function resolveRichRefs(text) {
         (title ? " \\"" + title + "\\"" : "") + ")";
     }
     masked = masked.replace(
-      /\\[!\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\]\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\]\\]\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\]/g,
+      /\\[!\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\](?:[ \\t]|[ \\t]*\\r?\\n(?:[ \\t]{0,3}>[ \\t]?)*[ \\t]*)?\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\]\\](?:[ \\t]|[ \\t]*\\r?\\n(?:[ \\t]{0,3}>[ \\t]?)*[ \\t]*)?\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\]/g,
       function (whole, alt, imgId, destId, offset,
           wholeLine) {
         if (offset > 0 && wholeLine[offset - 1] === "\\\\") {
@@ -20417,7 +20417,7 @@ function resolveRichRefs(text) {
           linkedDest(destDef);
       });
     masked = masked.replace(
-      /\\[!\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\]\\((https?:\\/\\/[^\\s()]+(?:\\s+(?:\\"[^\\"\\n]*\\"|'[^'\\n]*'))?)\\)\\]\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\]/g,
+      /\\[!\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\]\\((https?:\\/\\/[^\\s()]+(?:\\s+(?:\\"[^\\"\\n]*\\"|'[^'\\n]*'))?)\\)\\](?:[ \\t]|[ \\t]*\\r?\\n(?:[ \\t]{0,3}>[ \\t]?)*[ \\t]*)?\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\]/g,
       function (whole, alt, imgPart, destId, offset,
           wholeLine) {
         if (offset > 0 && wholeLine[offset - 1] === "\\\\") {
@@ -20431,7 +20431,7 @@ function resolveRichRefs(text) {
           linkedDest(destDef);
       });
     masked = masked.replace(
-      /\\[!\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\]\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\]\\]\\(([^()\\n]+)\\)/g,
+      /\\[!\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\](?:[ \\t]|[ \\t]*\\r?\\n(?:[ \\t]{0,3}>[ \\t]?)*[ \\t]*)?\\[((?:[^\\]\\n]|\\n(?!\\n))*)\\]\\]\\(([^()\\n]+)\\)/g,
       function (whole, alt, imgId, dest, offset,
           wholeLine) {
         if (offset > 0 && wholeLine[offset - 1] === "\\\\") {
@@ -20463,21 +20463,36 @@ function resolveRichRefs(text) {
         ? richBracketLabelAt(masked, start) : null;
       if (lab) {
         var after = start + lab.length;
-        var idLab = masked.charAt(after) === "["
-          ? richBracketLabelAt(masked, after) : null;
+        /* One space or one soft line break may
+         * separate label and id ("[docs]\\n[d]",
+         * "[docs] [d]"), quote markers and list
+         * indent included; a blank line never does,
+         * and a task checkbox is not a label.  An
+         * undefined separated id leaves the shortcut
+         * reading, where the joined form stays
+         * literal whole. */
+        var sepM = masked.slice(after).match(
+          /^(?:[ \\t]|[ \\t]*\\r?\\n(?:[ \\t]{0,3}>[ \\t]?)*[ \\t]*)(?=\\[)/);
+        var sep = sepM ? sepM[0].length : 0;
+        var idAt = after + sep;
+        var idLab = masked.charAt(idAt) === "["
+          ? richBracketLabelAt(masked, idAt) : null;
         if (idLab && (bang || lab.label ||
-            idLab.label)) {
+            idLab.label) &&
+            !(sep && !bang &&
+              /^[xX ]$/.test(lab.label))) {
           var fkey = norm(idLab.label || lab.label);
           var fdef = defs[fkey];
           if (fdef && !(bang &&
               fdef.href.charAt(0) === "#")) {
             used[fkey] = true;
             resolved += inline(lab.label, fdef, bang);
-            ri = after + idLab.length; continue;
+            ri = idAt + idLab.length; continue;
           }
-        } else if (!idLab &&
+        }
+        if ((!idLab || sep) &&
             masked.charAt(after) !== "(" &&
-            masked.charAt(after) !== "[" &&
+            (sep || masked.charAt(after) !== "[") &&
             lab.label &&
             (bang || !/^[xX ]$/.test(lab.label))) {
           var skey = norm(lab.label);
@@ -20521,7 +20536,29 @@ function resolveRichRefs(text) {
       /^\\s{0,6}([-*+]|[0-9]{1,9}[.)])\\s+\\S/.test(line) ||
       /^\\s{0,3}([-*_])(\\s*\\1){2,}\\s*$/.test(line);
   }
+  /* A label bracket closing at a line end with
+   * the id bracket opening the next line is one
+   * construct across the soft break, unless the
+   * label line is a heading or a table row (the
+   * next line is then a new block, not an id).  A
+   * code span left open at a line end likewise
+   * joins its closing line, so masking protects
+   * the whole span instead of rewriting its tail
+   * as a shortcut. */
+  function sepJoin(group, next) {
+    var last = group[group.length - 1];
+    if (/^\\s{0,3}#{1,6}\\s/.test(richQuoteBare(last)) ||
+        /^\\s*\\|/.test(last)) return false;
+    var spans = [];
+    var maskedGroup = richMaskCodeSpans(
+      group.join("\\n"), spans);
+    if (maskedGroup.indexOf("`") !== -1) return true;
+    return /\\][ \\t\\r]*$/.test(maskedGroup) &&
+      richQuoteBare(next).replace(/^[ \\t]+/, "")
+        .charAt(0) === "[";
+  }
   var out = lines.map(function () { return null; });
+  var skipLine = Object.create(null);
   for (i = 0; i < lines.length; i++) {
     if (defLine[i] || wrapLine[i]) continue;
     if (fenceLine[i] || !lines[i].trim()) {
@@ -20529,24 +20566,31 @@ function resolveRichRefs(text) {
       continue;
     }
     var group = [lines[i]], j = i;
-    while (openBrackets(group.join("\\n")) > 0 &&
-        j + 1 < lines.length && lines[j + 1].trim() &&
+    while (j + 1 < lines.length && lines[j + 1].trim() &&
         !defLine[j + 1] && !wrapLine[j + 1] &&
         !fenceLine[j + 1] &&
-        !refBlockStart(lines[j + 1])) {
+        ((openBrackets(group.join("\\n")) > 0 &&
+          !refBlockStart(lines[j + 1])) ||
+         sepJoin(group, lines[j + 1]))) {
       j++;
       group.push(lines[j]);
     }
     var resolvedGroup =
       resolveLine(group.join("\\n")).split("\\n");
     for (var k2 = i; k2 <= j; k2++) {
-      out[k2] = resolvedGroup[k2 - i] !== undefined
-        ? resolvedGroup[k2 - i] : "";
+      if (resolvedGroup[k2 - i] === undefined) {
+        /* The separator line was consumed whole by
+         * the construct; dropping it keeps the
+         * paragraph that follows in one piece. */
+        skipLine[k2] = true;
+        out[k2] = "";
+      } else out[k2] = resolvedGroup[k2 - i];
     }
     i = j;
   }
   var kept = [];
   for (i = 0; i < lines.length; i++) {
+    if (skipLine[i]) continue;
     var owner = defLine[i] || wrapLine[i];
     if (owner && used[owner]) continue;
     kept.push(owner ? lines[i] : out[i]);
