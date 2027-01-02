@@ -2309,9 +2309,34 @@ function readAloudSpeechText(raw) {
         });
       text += "\\n" + speechFn.notes.map(
         function (note) {
+          if (note.hidden)
+            return "Footnote " + note.num +
+              ": Spoiler hidden.";
+          /* A fenced block in the note reached here
+           * as a code-span placeholder (its indented
+           * fence was not body code to mask): a
+           * placeholder whose code opens with the
+           * third backtick and a newline is that
+           * fence, announced and skipped, while a
+           * real code span still speaks its words. */
+          var noteText = note.text.replace(
+            /(^|\\n)\\uE002([0-9]+)\\uE003`+/g,
+            function (whole, lead, idx) {
+              var code = speechCode[Number(idx)] || "";
+              return /^`/.test(code)
+                ? lead + " Code block skipped. "
+                : whole;
+            });
+          noteText = typeof maskCodeFences ===
+              "function"
+            ? maskCodeFences(noteText,
+                " Code block skipped. ")
+            : noteText;
+          noteText = noteText.replace(
+            /(^|\\n\\n)(?: {4}|\\t)[^\\n]*(?:\\n(?: {4}|\\t)[^\\n]*)*/g,
+            "$1 Code block skipped. ");
           return "Footnote " + note.num + ": " +
-            (note.hidden ? "Spoiler hidden."
-              : note.text);
+            noteText;
         }).join("\\n");
     }
   }
@@ -20820,6 +20845,33 @@ function extractRichFootnotes(text, keepMarkers) {
   var lines = s.split("\\n"), defs = Object.create(null);
   var defKey = [], fenceKey = [], i, m;
   var fnFence = false, fnFenceMark = "";
+  /* A long note is written as indented blocks under
+   * its definition: a second paragraph, a list, a
+   * fenced or indented code block, each separated by
+   * a blank line. Those blocks belong to the note
+   * whole -- otherwise the second paragraph stands
+   * as a stray indented paragraph in the body, is
+   * spoken there instead of in the note, and a
+   * spoiler-hidden note's later paragraphs are shown,
+   * spoken and listed, defeating the spoiler. Blank
+   * lines are only tentatively the note's: they join
+   * it when an indented block follows, and stay body
+   * blank lines when it does not. Exactly the four
+   * spaces (or tab) of note indent strip, so a list
+   * stays a list and eight spaces stay code. */
+  var fnActive = "", fnPending = [], fnQuote = false,
+      fnLastBlock = false, fnNoteFence = false,
+      fnCont = 0;
+  function fnBlockish(content) {
+    return /^(?: {4}|\\t)/.test(content) ||
+      /^\\s{0,3}(?:[-*+]|[0-9]{1,9}[.)])[ \\t]+\\S/
+        .test(content) ||
+      /^\\s{0,3}(?:`{3,}|~{3,}|>|#{1,6}[ \\t]|<details\\b)/i
+        .test(content) ||
+      /^\\s{0,3}(?:-{3,}|_{3,}|\\*{3,})[ \\t]*$/
+        .test(content) ||
+      /^\\s{0,3}\\|/.test(content);
+  }
   for (i = 0; i < lines.length; i++) {
     defKey.push("");
     var fnFenceM = richQuoteBare(lines[i])
@@ -20833,30 +20885,71 @@ function extractRichFootnotes(text, keepMarkers) {
         fnFence = false;
       }
       fenceKey.push(true);
+      fnActive = ""; fnPending = [];
       continue;
     }
     fenceKey.push(fnFence);
-    if (fnFence) continue;
+    if (fnFence) {
+      fnActive = ""; fnPending = [];
+      continue;
+    }
     m = richQuoteBare(lines[i]).match(
       /^\\s{0,3}\\[\\^([^\\]\\s]{1,50})\\]:[ \\t]+(\\S.*?)[ \\t]*$/);
     if (m) {
       var key = m[1].toLowerCase();
+      fnActive = ""; fnPending = [];
       if (defs[key] || Object.keys(defs).length < 99) {
         if (!defs[key]) defs[key] = m[2];
         defKey[i] = key;
+        fnActive = key;
+        fnQuote = /^\\s{0,3}>/.test(lines[i]);
+        fnLastBlock = false; fnNoteFence = false;
+        fnCont = 0;
       }
       continue;
     }
     var bareCont = richQuoteBare(lines[i]);
-    if (i > 0 && defKey[i - 1] &&
-        (/^\\s{0,3}>/.test(lines[i]) ===
-          /^\\s{0,3}>/.test(lines[i - 1])) &&
-        /^(?: {4}|\\t)\\S/.test(bareCont)) {
-      defs[defKey[i - 1]] = richHardBreaks(
-        defs[defKey[i - 1]] + "\\n" +
-        bareCont.trim()).replace(/\\n/g, " ");
-      defKey[i] = defKey[i - 1];
+    if (fnActive && !bareCont.trim()) {
+      fnPending.push(i);
+      continue;
     }
+    var contM = fnActive &&
+        (/^\\s{0,3}>/.test(lines[i]) === fnQuote)
+      ? bareCont.match(/^(?: {4}|\\t)(.*\\S)[ \\t]*$/)
+      : null;
+    if (contM && fnCont < 200 &&
+        defs[fnActive].length < 20000) {
+      var content = contM[1];
+      var blockish = fnBlockish(content);
+      if (fnPending.length) {
+        defs[fnActive] += "\\n\\n" + content;
+        fnPending.forEach(function (blankIdx) {
+          defKey[blankIdx] = fnActive;
+        });
+        fnPending = [];
+        fnLastBlock = blockish;
+      } else if (fnLastBlock || fnNoteFence ||
+          blockish) {
+        defs[fnActive] += "\\n" + content;
+        fnLastBlock = true;
+      } else {
+        var tailAt = defs[fnActive]
+          .lastIndexOf("\\n\\n");
+        var head = tailAt === -1 ? ""
+          : defs[fnActive].slice(0, tailAt + 2);
+        var tail = tailAt === -1 ? defs[fnActive]
+          : defs[fnActive].slice(tailAt + 2);
+        defs[fnActive] = head + richHardBreaks(
+          tail + "\\n" + content.trim())
+          .replace(/\\n/g, " ");
+      }
+      if (/^\\s{0,3}(?:`{3,}|~{3,})/.test(content))
+        fnNoteFence = !fnNoteFence;
+      defKey[i] = fnActive;
+      fnCont++;
+      continue;
+    }
+    fnActive = ""; fnPending = [];
   }
   if (!Object.keys(defs).length) return { text: s, notes: [] };
   /* A marker inside a spoiler hides the marker, so
@@ -21741,8 +21834,14 @@ function appendRichInline(parent, tokens, prefix, codeClass,
         }
         var open = document.createElement("span");
         open.className = prefix + "spoiler-open";
-        appendRichInline(open, t.children, prefix,
-          codeClass, fnCtx);
+        if (t.blockText &&
+            typeof appendRichBlocks === "function") {
+          appendRichBlocks(open, t.blockText, prefix,
+            codeClass, fnCtx, true);
+        } else {
+          appendRichInline(open, t.children, prefix,
+            codeClass, fnCtx);
+        }
         if (reveal.parentNode) {
           reveal.parentNode.replaceChild(open, reveal);
         }
@@ -22062,11 +22161,22 @@ function appendRichBlocks(parent, text, prefix, codeClass,
         li.value = item.num;
         li.tabIndex = -1;
         applyTextDir(li, item.text);
-        appendRichInline(li, item.hidden
-          ? [{ type: "spoiler",
-              children: parseRichInline(item.text) }]
-          : parseRichInline(item.text),
-          prefix, codeClass, fnCtx);
+        var noteNl = String.fromCharCode(10);
+        var blockNote = item.text
+          .indexOf(noteNl + noteNl) !== -1;
+        if (item.hidden) {
+          appendRichInline(li, [{ type: "spoiler",
+            children: parseRichInline(item.text),
+            blockText: blockNote ? item.text : "" }],
+            prefix, codeClass, fnCtx);
+        } else if (blockNote) {
+          appendRichBlocks(li, item.text, prefix,
+            codeClass, fnCtx, true);
+        } else {
+          appendRichInline(li,
+            parseRichInline(item.text),
+            prefix, codeClass, fnCtx);
+        }
         var back = document.createElement("button");
         back.type = "button";
         back.className = prefix + "footnote-back";
