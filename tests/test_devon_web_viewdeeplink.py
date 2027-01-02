@@ -168,7 +168,12 @@ console.log(JSON.stringify(out));
         for source in (JS, CONSOLE):
             self.assertIn(
                 "viewDeepLinkParse(location.hash", source)
-            self.assertNotIn("location.search", source)
+            # audit104: the sole query read is
+            # share-in; deep links stay hash-only
+            self.assertEqual(
+                source.count("location.search"), 1)
+            self.assertIn(
+                "shareInPlan(location.search)", source)
         # Vercel: strict route, normalise + name junk,
         # aria-current, per-view title, Copy view link,
         # Chat nav + Ctrl/Cmd+K preserve composed state.

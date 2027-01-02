@@ -148,7 +148,12 @@ class PanelDeepLinkWiringTests(unittest.TestCase):
                           source)
             self.assertIn("panelDeepLinkSync();", source)
             # no credential/search text is read into hash
-            self.assertNotIn("location.search", source)
+            # audit104: the sole query read is
+            # share-in; deep links stay hash-only
+            self.assertEqual(
+                source.count("location.search"), 1)
+            self.assertIn(
+                "shareInPlan(location.search)", source)
         # console: apply on load + hashchange
         self.assertIn(
             'window.addEventListener("hashchange", '

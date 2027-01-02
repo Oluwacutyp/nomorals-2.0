@@ -192,11 +192,17 @@ console.log(JSON.stringify(out));
             self.assertIn(
                 'hashHistoryWrite(want, mode || '
                 '"navigate")', source)
-            self.assertNotIn("location.search", source)
-            # no direct replaceState left outside the
-            # shared writer's dynamic dispatch
-            self.assertNotIn("history.replaceState",
-                             source)
+            # audit104: the sole query read is
+            # share-in; deep links stay hash-only
+            self.assertEqual(
+                source.count("location.search"), 1)
+            self.assertIn(
+                "shareInPlan(location.search)", source)
+            # no direct replaceState outside the shared
+            # writer, except audit104 stripping share
+            # params off the URL after applying them
+            self.assertEqual(
+                source.count("history.replaceState"), 1)
             self.assertNotIn("history.pushState",
                              source)
         # vercel: route + panel apply are guarded,

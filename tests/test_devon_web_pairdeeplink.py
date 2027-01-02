@@ -284,7 +284,12 @@ console.log(JSON.stringify(out));
             self.assertIn(
                 "pairDeepLinkParse(location.hash",
                 source)
-            self.assertNotIn("location.search", source)
+            # audit104: the sole query read is
+            # share-in; deep links stay hash-only
+            self.assertEqual(
+                source.count("location.search"), 1)
+            self.assertIn(
+                "shareInPlan(location.search)", source)
             # Existing parsers skip the account pair.
             self.assertIn(
                 'parts[i] === "account"', source)

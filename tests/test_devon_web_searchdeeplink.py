@@ -221,7 +221,12 @@ console.log(JSON.stringify(out));
             self.assertIn("searchDeepLinkInvalidText()",
                           source)
             self.assertIn("hashHistoryWrite(want,", source)
-            self.assertNotIn("location.search", source)
+            # audit104: the sole query read is
+            # share-in; deep links stay hash-only
+            self.assertEqual(
+                source.count("location.search"), 1)
+            self.assertIn(
+                "shareInPlan(location.search)", source)
         self.assertIn('id="chat-search-link"', INDEX)
         self.assertIn('id="searchlink"', CONSOLE)
         # typing/filtering mirrors via applyTranscriptSearch

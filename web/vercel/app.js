@@ -1615,6 +1615,73 @@ function shareMessageText(nav, text) {
     function (err) { return shareOutcomeName(err); });
 }
 /* messageshare:end */
+/* sharein:start — pure share-in logic, node-tested by
+ * extraction, identical in both UIs. The installed app
+ * is a share target: another app's share sheet sends
+ * title/text/url as GET params, and they land in the
+ * composer for review — never auto-sent, never
+ * replacing a restored draft. Only those three params
+ * are read; a token or any other param is never
+ * carried into the composer. The share params strip
+ * off the URL so a reload cannot apply them twice or
+ * leave shared words in the address bar. */
+function shareInSep() {
+  return String.fromCharCode(10, 10);
+}
+function shareInDecode(raw) {
+  try {
+    return decodeURIComponent(
+      String(raw).replace(/\+/g, " "));
+  } catch (e) { return String(raw); }
+}
+function shareInPlan(search) {
+  if (typeof search !== "string" || !search) return null;
+  var query = search.charAt(0) === "?"
+    ? search.slice(1) : search;
+  if (!query) return null;
+  var found = {}, kept = [], seen = false;
+  query.split("&").forEach(function (pair) {
+    if (!pair) return;
+    var eq = pair.indexOf("=");
+    var key = shareInDecode(
+      eq < 0 ? pair : pair.slice(0, eq));
+    if (key === "title" || key === "text" ||
+        key === "url") {
+      seen = true;
+      if (!(key in found))
+        found[key] = shareInDecode(
+          eq < 0 ? "" : pair.slice(eq + 1)).trim();
+    } else {
+      kept.push(pair);
+    }
+  });
+  if (!seen) return null;
+  var parts = [];
+  ["title", "text", "url"].forEach(function (key) {
+    var part = found[key] || "";
+    if (!part) return;
+    var joined = parts.join(shareInSep());
+    if (joined && joined.indexOf(part) >= 0) return;
+    if (key === "title" && found.text &&
+        found.text.indexOf(part) >= 0) return;
+    if (key === "title" && found.url &&
+        found.url.indexOf(part) >= 0) return;
+    parts.push(part);
+  });
+  return {
+    text: parts.join(shareInSep()).slice(0, 20000),
+    clean: kept.length ? "?" + kept.join("&") : ""
+  };
+}
+function shareInMerge(existing, shared) {
+  var have = typeof existing === "string" ? existing : "";
+  var add = typeof shared === "string" ? shared : "";
+  if (!add) return have;
+  if (!have.trim()) return add.slice(0, 20000);
+  if (have.indexOf(add) >= 0) return have;
+  return (have + shareInSep() + add).slice(0, 20000);
+}
+/* sharein:end */
 /* read-aloud:start — pure read-aloud logic, node-tested by
  * extraction, identical in both UIs. Only Devon's own words
  * are spoken: the raw entry text via copyEntryText (never the
@@ -16767,6 +16834,32 @@ function modalReturnPlan(hasOpener, focusWhere) {
     var status = $("chat-draft-status");
     if (status) status.textContent = draftNotice(draft);
   }
+  /* Share-in: words another app shared to the installed
+   * Devon land in the composer after any restored
+   * draft, for review. Nothing is sent; the share
+   * params strip off the URL either way. */
+  function applyShareIn() {
+    if (typeof location === "undefined") return;
+    var plan = shareInPlan(location.search);
+    if (!plan) return;
+    try {
+      history.replaceState(null, "",
+        location.pathname + plan.clean + location.hash);
+    } catch (e) { /* words still land below */ }
+    if (!plan.text) return;
+    var input = $("chat-input");
+    if (!input) return;
+    input.value = shareInMerge(input.value, plan.text);
+    slashComposerWritten();
+    saveDraft();
+    growComposer();
+    refreshCharCount();
+    var status = $("chat-draft-status");
+    if (status) status.textContent =
+      "Shared text is in the composer — review it " +
+      "and send when ready. Nothing was sent.";
+    input.focus();
+  }
   function quoteBlock(quote) {
     var q = cleanQuote(quote);
     if (!q) return null;
@@ -26472,6 +26565,7 @@ function viewFocusPlan(savedKey, view, keys) {
   trapModalTab($("shortcuts-modal"));
   loadChatState();
   restoreDraft();
+  applyShareIn();
   growComposer();
   refreshCharCount();
   wireUnread();

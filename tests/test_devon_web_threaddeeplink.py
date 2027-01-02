@@ -196,7 +196,12 @@ class ThreadDeepLinkWiringTests(unittest.TestCase):
             # query dropped via shared history writer
             self.assertIn("hashHistoryWrite(want,",
                           source)
-            self.assertNotIn("location.search", source)
+            # audit104: the sole query read is
+            # share-in; deep links stay hash-only
+            self.assertEqual(
+                source.count("location.search"), 1)
+            self.assertIn(
+                "shareInPlan(location.search)", source)
             # open/close mirror the thread in the hash
             self.assertIn("threadDeepLinkId =", source)
             self.assertIn("panelDeepLinkSync();", source)
