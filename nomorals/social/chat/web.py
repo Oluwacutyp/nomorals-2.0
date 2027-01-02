@@ -1979,6 +1979,35 @@ function shareInMerge(existing, shared) {
   return (have + shareInSep() + add).slice(0, 20000);
 }
 /* sharein:end */
+/* wakelock:start — pure wake-lock logic, node-tested
+ * by extraction, identical in both UIs. A voice take
+ * runs up to 5:00 and dictation listens until stopped,
+ * longer than many phone screen timeouts: without a
+ * screen wake lock the phone sleeps mid-capture and
+ * the microphone work is lost. The lock is wanted
+ * only while recording or dictating, only where the
+ * browser supports it, and only while the page is
+ * visible (the browser drops it on hide, so wiring
+ * re-acquires on return). Junk never wants it. */
+function wakeLockPlan(state) {
+  state = state || {};
+  var recording = state.recording === true;
+  var dictating = state.dictating === true;
+  if (!recording && !dictating)
+    return { want: false, reason: "idle" };
+  if (state.supported !== true)
+    return { want: false, reason: "unsupported" };
+  if (state.visible === false)
+    return { want: false, reason: "hidden" };
+  return { want: true,
+    reason: recording ? "recording" : "dictating" };
+}
+function wakeLockAction(plan, held) {
+  if (!plan || plan.want !== true)
+    return held === true ? "release" : "none";
+  return held === true ? "none" : "acquire";
+}
+/* wakelock:end */
 /* read-aloud:start — pure read-aloud logic, node-tested by
  * extraction, identical in both UIs. Only Devon's own words
  * are spoken: the raw entry text via copyEntryText (never the
@@ -21190,7 +21219,7 @@ var au=document.getElementById("recaudio");
 if(au)au.removeAttribute("src");setRecordState("");
 saveDraft();}
 function confirmRecordDiscard(action){if(!recordedFile)return true;return confirm(recordDiscardConfirmText(action,recordedMs,recordedFile.size));}
-function stopRecordTracks(){ownerRecordingActivity(false);if(recordStream){
+function stopRecordTracks(){ownerRecordingActivity(false);syncWakeLock();if(recordStream){
 recordStream.getTracks().forEach(function(t){t.stop();});
 recordStream=null;}
 if(recordTimer){clearInterval(recordTimer);recordTimer=null;}
@@ -21243,9 +21272,9 @@ recordDiscardMsg="Recording stopped: over the 20 MB upload limit "+
 "— nothing was sent.";recorder.stop();}};
 recorder.onstop=finishRecording;
 recorder.onerror=function(){recordDiscard=true;stopRecordTracks();
-recorder=null;setRecordState("Recording failed in this browser — "+
+recorder=null;syncWakeLock();setRecordState("Recording failed in this browser — "+
 "nothing was sent. Attach an audio file instead.");};
-recordStarted=Date.now();recorder.start(1000);ownerRecordingActivity(true);
+recordStarted=Date.now();recorder.start(1000);ownerRecordingActivity(true);syncWakeLock();
 var b=document.getElementById("record");
 if(b){b.textContent="Stop recording";b.setAttribute("aria-pressed","true");}
 setRecordState("Recording… 0:00 (max 5:00)");
@@ -21306,7 +21335,7 @@ if(b.setAttribute)b.setAttribute("aria-label",b.title);}}
 function stopDictation(note){ownerDictatingActivity(false);
 var rec=dictationState.rec;dictationState.rec=null;
 var was=dictationState.listening;
-dictationState.listening=false;
+dictationState.listening=false;syncWakeLock();
 if(note)dictationState.note=note;
 syncDictateButton();
 if(rec){try{rec.stop();}catch(e){}}
@@ -21364,7 +21393,7 @@ var note=dictationErrorNote(ev&&ev.error);
 if(note){dictationState.note=note;setDictateState(note);}};
 rec.onend=function(){
 if(dictationState.rec!==rec)return;
-dictationState.rec=null;dictationState.listening=false;ownerDictatingActivity(false);
+dictationState.rec=null;dictationState.listening=false;syncWakeLock();ownerDictatingActivity(false);
 syncDictateButton();
 if(dictationState.note)setDictateState(dictationState.note);
 else if(dictationState.heard)setDictateState(
@@ -21378,9 +21407,44 @@ syncDictateButton();
 setDictateState("Listening... speak now; interim words "+
 "show in the box and nothing sends itself.");
 input.focus();
-try{rec.start();ownerDictatingActivity(true);}catch(e){dictationState.rec=null;
-dictationState.listening=false;syncDictateButton();
+try{rec.start();ownerDictatingActivity(true);syncWakeLock();}catch(e){dictationState.rec=null;
+dictationState.listening=false;syncWakeLock();syncDictateButton();
 setDictateState(dictationErrorNote(""));}}
+
+/* Screen wake lock while capturing: syncWakeLock is
+ * called on every recording/dictation start, stop,
+ * error and end path, and again when the page
+ * becomes visible (the browser releases the lock
+ * on hide). Unsupported or refused is silent and
+ * never breaks capture. */
+var wakeLockSentinel=null,wakeLockPending=false;
+function syncWakeLock(){
+var plan=wakeLockPlan({
+recording:!!(typeof recorder!=="undefined"&&recorder&&
+recorder.state==="recording"),
+dictating:!!(typeof dictationState!=="undefined"&&
+dictationState&&dictationState.listening),
+supported:!!(typeof navigator!=="undefined"&&
+navigator.wakeLock&&navigator.wakeLock.request),
+visible:typeof document==="undefined"||
+document.visibilityState!=="hidden"});
+var action=wakeLockAction(plan,!!wakeLockSentinel);
+if(action==="release"){var held=wakeLockSentinel;
+wakeLockSentinel=null;
+try{held.release();}catch(e){}
+return;}
+if(action!=="acquire"||wakeLockPending)return;
+wakeLockPending=true;
+navigator.wakeLock.request("screen").then(function(sentinel){
+wakeLockPending=false;wakeLockSentinel=sentinel;
+if(sentinel&&sentinel.addEventListener){
+sentinel.addEventListener("release",function(){
+if(wakeLockSentinel===sentinel)wakeLockSentinel=null;});}
+syncWakeLock();})
+.catch(function(){wakeLockPending=false;});}
+if(typeof document!=="undefined"&&document.addEventListener){
+document.addEventListener("visibilitychange",function(){
+if(document.visibilityState==="visible")syncWakeLock();});}
 function toggleDictation(){
 if(dictationState.listening){
 var heard=dictationState.heard;stopDictation();
