@@ -17126,6 +17126,12 @@ function extractEntryLinks(text) {
       label = richDiscordForms(label || "");
     }
     label = panelLabelWords(label || "");
+    if (typeof richUnmaskEscapes === "function") {
+      href = richUnmaskEscapes(href);
+    }
+    if (typeof richUnescapePunct === "function") {
+      href = richUnescapePunct(href);
+    }
     var safe = safeRichHref(decodeRichEntities(href));
     if (!safe || seen[safe]) return;
     seen[safe] = true;
@@ -18558,18 +18564,18 @@ function richUnmaskEscapes(text) {
 function richEscapedConstructAt(s, i) {
   var rest = s.slice(i), m = null;
   if ((m = rest.match(
-      /^\\\\!\\\\\\[((?:\\\\[^\\n]|[^\\]\\\\\\n]|\\n(?!\\n)){0,400})\\\\?\\]\\(([^)\\n]{0,500})\\)/))) {
+      /^\\\\!\\\\\\[((?:\\\\[^\\n]|[^\\]\\\\\\n]|\\n(?!\\n)){0,400})\\\\?\\]\\(((?:\\\\[^\\n]|[^)\\\\\\n]){0,500})\\)/))) {
     return { length: m[0].length, image: true,
       label: richUnescapePunct(m[1]),
       text: "![" + richUnescapePunct(m[1]) +
-        "](" + m[2] + ")" };
+        "](" + richUnescapePunct(m[2]) + ")" };
   }
   if ((m = rest.match(
-      /^\\\\\\[((?:\\\\[^\\n]|[^\\]\\\\\\n]|\\n(?!\\n)){0,400})\\\\?\\]\\(([^)\\n]{0,500})\\)/))) {
+      /^\\\\\\[((?:\\\\[^\\n]|[^\\]\\\\\\n]|\\n(?!\\n)){0,400})\\\\?\\]\\(((?:\\\\[^\\n]|[^)\\\\\\n]){0,500})\\)/))) {
     return { length: m[0].length, image: false,
       label: richUnescapePunct(m[1]),
       text: "[" + richUnescapePunct(m[1]) +
-        "](" + m[2] + ")" };
+        "](" + richUnescapePunct(m[2]) + ")" };
   }
   if ((m = rest.match(
       /^\\\\\\[((?:\\\\[^\\n]|[^\\]\\\\\\n]|\\n(?!\\n)){0,400})\\\\?\\]\\[([^\\]\\n]{0,100})\\]/))) {
@@ -19432,13 +19438,39 @@ function richBracketLabelAt(s, i) {
  * spaces, tabs and a soft line break percent-encode
  * so the href tapped, listed and spoken is the whole
  * address, never a truncated autolink. */
+/* An escaped punctuation mark inside a destination
+ * ("[docs](https://example.com/a\\)b)",
+ * "[docs](<https://example.com/a\\>b>)") is part of
+ * the address, not its end: the whole destination
+ * links, lists and speaks, never a truncated tail
+ * carrying the escape mask. Panel and speech mask
+ * escapes behind the sentinel before parsing, so
+ * both spellings count. Marks the href grammar
+ * refuses raw percent-encode; parens ride literal. */
+function richDestEscape(whole, ch) {
+  return ch === "<" ? "%3C" : ch === ">" ? "%3E"
+    : ch === "\\\\" ? "%5C" : ch === '"' ? "%22"
+    : ch === "'" ? "%27" : ch;
+}
 function richAngleDest(raw) {
   return String(raw === undefined || raw === null
     ? "" : raw)
+    .replace(/(?:\\\\|\\uE009)([!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])/g,
+      richDestEscape)
     .replace(/ /g, "%20").replace(/\\t/g, "%09")
     .replace(/\\r\\n|\\r|\\n/g, "%0A")
     .replace(/"/g, "%22").replace(/'/g, "%27")
     .replace(/\\\\/g, "%5C");
+}
+function richBareDest(raw) {
+  return String(raw === undefined || raw === null
+    ? "" : raw)
+    .replace(/(?:\\\\|\\uE009)([!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])/g,
+      richDestEscape)
+    .replace(/\\uE009/g, "");
+}
+function richDestTitle(raw) {
+  return richUnmaskEscapes(richUnescapePunct(raw));
 }
 /* A title may wrap over soft line breaks, the
  * docs-excerpt shape ("[docs](url \\"The full\\ntitle
@@ -19448,10 +19480,11 @@ function richAngleDest(raw) {
 function richLinkDestAt(s, i) {
   if (s.charAt(i) !== "(") return null;
   var m = s.slice(i).match(
-    /^\\(\\s*(?:<((?:[^<>\\n]|\\n(?![ \\t]*\\n))+)>|((?:[^\\s()]|\\([^()\\s]*\\))+))(?:\\s+(?:"((?:[^"\\n]|\\n(?![ \\t]*\\n))*)"|'((?:[^'\\n]|\\n(?![ \\t]*\\n))*)'|\\(((?:[^()\\n]|\\n(?![ \\t]*\\n))*)\\)))?\\s*\\)/);
+    /^\\(\\s*(?:<((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^<>]|[^<>\\\\\\n]|\\n(?![ \\t]*\\n))+)>|((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^\\s()]|[^\\s()\\\\]|\\((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^\\s()]|[^\\s()\\\\])*\\))+))(?:\\s+(?:"((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^"\\\\\\n]|[^"\\\\\\n]|\\n(?![ \\t]*\\n))*)"|'((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^'\\\\\\n]|[^'\\\\\\n]|\\n(?![ \\t]*\\n))*)'|\\(((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^()\\\\\\n]|[^()\\\\\\n]|\\n(?![ \\t]*\\n))*)\\)))?\\s*\\)/);
   if (!m) return null;
-  return { href: m[1] ? richAngleDest(m[1]) : m[2],
-    title: (m[3] || m[4] || m[5] || "")
+  return { href: m[1] ? richAngleDest(m[1])
+      : richBareDest(m[2]),
+    title: richDestTitle(m[3] || m[4] || m[5] || "")
       .replace(/\\n[ \\t]{0,3}>[ \\t]?/g, " ")
       .replace(/\\s+/g, " ").trim(),
     length: m[0].length };
@@ -20120,6 +20153,14 @@ function richInlineTokens(text, allowLinks) {
         if (mailDest) href = "mailto:" + mailDest[1];
       }
       if (!href && !anchor &&
+          /^https?:\\/\\/[^\\s\\/]*@/i.test(
+            decodeRichEntities(linkDest.href))) {
+        buf += s.slice(i, i + linkLab.length +
+          linkDest.length);
+        i += linkLab.length + linkDest.length;
+        continue;
+      }
+      if (!href && !anchor &&
           !linkLab.label.trim()) {
         /* Unsafe destination and no words: nothing
          * links and no markdown soup stands. */
@@ -20727,7 +20768,7 @@ function resolveRichRefs(text) {
   function wrappedTitle(idx) {
     if (idx >= lines.length) return null;
     var tm = richQuoteBare(lines[idx]).match(
-      /^[ \\t]{0,3}(?:"([^"\\n]*)"|'([^'\\n]*)'|\\(([^()\\n]*)\\))[ \\t]*$/);
+      /^[ \\t]{0,3}(?:"((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^"\\\\\\n]|[^"\\\\\\n])*)"|'((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^'\\\\\\n]|[^'\\\\\\n])*)'|\\(((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^()\\\\\\n]|[^()\\\\\\n])*)\\))[ \\t]*$/);
     return tm ? (tm[1] !== undefined ? tm[1]
       : tm[2] !== undefined ? tm[2] : tm[3]) : null;
   }
@@ -20747,15 +20788,16 @@ function resolveRichRefs(text) {
       var bare = richQuoteBare(lines[j])
         .replace(/^[ \\t]+/, "");
       if (!bare.trim()) return null;
-      var cm = close === '"' ? bare.match(/^([^"]*)"[ \\t]*$/)
-        : close === "'" ? bare.match(/^([^']*)'[ \\t]*$/)
-        : bare.match(/^([^()]*)\\)[ \\t]*$/);
+      var cm = close === '"' ? bare.match(/^((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^"\\\\\\n]|[^"\\\\\\n])*)"[ \\t]*$/)
+        : close === "'" ? bare.match(/^((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^'\\\\\\n]|[^'\\\\\\n])*)'[ \\t]*$/)
+        : bare.match(/^((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^()\\\\\\n]|[^()\\\\\\n])*)\\)[ \\t]*$/);
       if (cm) {
         parts.push(cm[1]);
         return { title: parts.join(" ")
           .replace(/\\s+/g, " ").trim(), endIdx: j };
       }
-      if (bare.indexOf(close) !== -1) return null;
+      if (bare.replace(/(?:\\\\|\\uE009)[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]/g,
+            "").indexOf(close) !== -1) return null;
       parts.push(bare);
       if (parts.join(" ").length > 1000) return null;
     }
@@ -20795,7 +20837,7 @@ function resolveRichRefs(text) {
     m = defLab && defLab.label.length >= 1 &&
         defLab.label.length <= 100
       ? defText.slice(defIndent + defLab.length).match(
-        /^:[ \\t]*(?:<([^<>\\n]+)>|((?:[^\\s()]|\\([^()\\s]*\\))+))(?:[ \\t]+(?:"([^"\\n]*)"|'([^'\\n]*)'|\\(([^()\\n]*)\\)))?[ \\t]*$/)
+        /^:[ \\t]*(?:<((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^<>]|[^<>\\\\\\n])+)>|((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^\\s()]|[^\\s()\\\\]|\\((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^\\s()]|[^\\s()\\\\])*\\))+))(?:[ \\t]+(?:"((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^"\\\\\\n]|[^"\\\\\\n])*)"|'((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^'\\\\\\n]|[^'\\\\\\n])*)'|\\(((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^()\\\\\\n]|[^()\\\\\\n])*)\\)))?[ \\t]*$/)
       : null;
     var wrapIdx = -1, titleFrom = -1, titleTo = -1;
     if (!m && defLab && defLab.label.length >= 1 &&
@@ -20806,7 +20848,7 @@ function resolveRichRefs(text) {
           defText.slice(defIndent + defLab.length)) &&
         i + 1 < lines.length) {
       m = richQuoteBare(lines[i + 1]).match(
-        /^[ \\t]{0,3}(?:<([^<>\\n]+)>|((?:[^\\s()]|\\([^()\\s]*\\))+))(?:[ \\t]+(?:"([^"\\n]*)"|'([^'\\n]*)'|\\(([^()\\n]*)\\)))?[ \\t]*$/);
+        /^[ \\t]{0,3}(?:<((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^<>]|[^<>\\\\\\n])+)>|((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^\\s()]|[^\\s()\\\\]|\\((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^\\s()]|[^\\s()\\\\])*\\))+))(?:[ \\t]+(?:"((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^"\\\\\\n]|[^"\\\\\\n])*)"|'((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^'\\\\\\n]|[^'\\\\\\n])*)'|\\(((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^()\\\\\\n]|[^()\\\\\\n])*)\\)))?[ \\t]*$/);
       if (m) wrapIdx = i + 1;
     }
     if (!m && defLab && defLab.label.length >= 1 &&
@@ -20818,13 +20860,13 @@ function resolveRichRefs(text) {
       var headText =
         defText.slice(defIndent + defLab.length);
       var om = headText.match(
-        /^:[ \\t]*(?:<([^<>\\n]+)>|((?:[^\\s()]|\\([^()\\s]*\\))+))[ \\t]+(?:"([^"\\n]*)|'([^'\\n]*)|\\(([^()\\n]*))$/);
+        /^:[ \\t]*(?:<((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^<>]|[^<>\\\\\\n])+)>|((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^\\s()]|[^\\s()\\\\]|\\((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^\\s()]|[^\\s()\\\\])*\\))+))[ \\t]+(?:"((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^"\\\\\\n]|[^"\\\\\\n])*)|'((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^'\\\\\\n]|[^'\\\\\\n])*)|\\(((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^()\\\\\\n]|[^()\\\\\\n])*))$/);
       var scanFrom = Math.max(i, labelWrapIdx) + 1;
       if (!om && labelWrapIdx < 0 &&
           /^:[ \\t]*$/.test(headText) &&
           i + 1 < lines.length && !fenceLine[i + 1]) {
         om = richQuoteBare(lines[i + 1]).match(
-          /^[ \\t]{0,3}(?:<([^<>\\n]+)>|((?:[^\\s()]|\\([^()\\s]*\\))+))[ \\t]+(?:"([^"\\n]*)|'([^'\\n]*)|\\(([^()\\n]*))$/);
+          /^[ \\t]{0,3}(?:<((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^<>]|[^<>\\\\\\n])+)>|((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^\\s()]|[^\\s()\\\\]|\\((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^\\s()]|[^\\s()\\\\])*\\))+))[ \\t]+(?:"((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^"\\\\\\n]|[^"\\\\\\n])*)|'((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^'\\\\\\n]|[^'\\\\\\n])*)|\\(((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^()\\\\\\n]|[^()\\\\\\n])*))$/);
         if (om) { wrapIdx = i + 1; scanFrom = i + 2; }
       }
       if (om) {
@@ -20841,8 +20883,8 @@ function resolveRichRefs(text) {
       }
     }
     if (!m || defLab.label.charAt(0) === "^") continue;
-    var href = safeRichHref(
-      richAngleDest(m[1] || m[2]));
+    var href = safeRichHref(m[1]
+      ? richAngleDest(m[1]) : richBareDest(m[2]));
     if (!href) {
       var refAnchor = richAnchorTarget(m[1] || m[2]);
       if (refAnchor) href = "#" + refAnchor;
@@ -20861,7 +20903,7 @@ function resolveRichRefs(text) {
       } else if (candIdx < lines.length &&
           !fenceLine[candIdx]) {
         var tom = richQuoteBare(lines[candIdx]).match(
-          /^[ \\t]{0,3}(?:"([^"\\n]*)|'([^'\\n]*)|\\(([^()\\n]*))$/);
+          /^[ \\t]{0,3}(?:"((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^"\\\\\\n]|[^"\\\\\\n])*)|'((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^'\\\\\\n]|[^'\\\\\\n])*)|\\(((?:(?:\\\\[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~]|\\uE009[!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])|\\\\[^()\\\\\\n]|[^()\\\\\\n])*))$/);
         if (tom) {
           var tOpened = tom[1] !== undefined
             ? { first: tom[1], close: '"' }
@@ -20879,7 +20921,8 @@ function resolveRichRefs(text) {
       }
     }
     defs[key] = { href: href,
-      title:(function(s){var c=s.slice(0,200);return (/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))||(/[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]$/u.test(c)&&/^\\p{L}/u.test(s.slice(200)))||(/[\\u1100-\\u115F\\uA960-\\uA97C]$/.test(c)&&/^[\\u1100-\\u115F\\uA960-\\uA97C\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF\\uAC00-\\uD7A3]/.test(s.slice(200)))||(/[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\uAC00-\\uD7A3]$/.test(c)&&/^[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(200)))||(/[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]$/.test(c)&&/^[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(200)))||/[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}\\u200C\\u200D]$/u.test(c)||(/\\r$/.test(c)&&/^\\n/.test(s.charAt(c.length))))?c.replace(/(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]*(?:\\p{L}(?:\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]\\p{L})+\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]?|\\p{L}\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]|[\\u1100-\\u115F\\uA960-\\uA97C]+[\\u1160-\\u11A7\\uD7B0-\\uD7C6]*[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u1160-\\u11A7\\uD7B0-\\uD7C6]+[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]+|[\\uAC00-\\uD7A3][\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|(?:[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*(?:\\u200D[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*)*))(?:[\\u200C\\u200D])?|[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+|[\\u200C\\r]+)$/u,function(m){return m.length>1&&/\\u200C+$/.test(m)&&!/^[\\u200C\\r]+$/.test(m)&&!/^[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+\\u200C+$/u.test(m)&&!/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\\u200C+$/,""):""}):c})((m[3] || m[4] || m[5] || "").trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
+      title:(function(s){var c=s.slice(0,200);return (/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))||(/[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]$/u.test(c)&&/^\\p{L}/u.test(s.slice(200)))||(/[\\u1100-\\u115F\\uA960-\\uA97C]$/.test(c)&&/^[\\u1100-\\u115F\\uA960-\\uA97C\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF\\uAC00-\\uD7A3]/.test(s.slice(200)))||(/[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\uAC00-\\uD7A3]$/.test(c)&&/^[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(200)))||(/[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]$/.test(c)&&/^[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(200)))||/[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}\\u200C\\u200D]$/u.test(c)||(/\\r$/.test(c)&&/^\\n/.test(s.charAt(c.length))))?c.replace(/(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]*(?:\\p{L}(?:\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]\\p{L})+\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]?|\\p{L}\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]|[\\u1100-\\u115F\\uA960-\\uA97C]+[\\u1160-\\u11A7\\uD7B0-\\uD7C6]*[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u1160-\\u11A7\\uD7B0-\\uD7C6]+[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]+|[\\uAC00-\\uD7A3][\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|(?:[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*(?:\\u200D[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*)*))(?:[\\u200C\\u200D])?|[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+|[\\u200C\\r]+)$/u,function(m){return m.length>1&&/\\u200C+$/.test(m)&&!/^[\\u200C\\r]+$/.test(m)&&!/^[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+\\u200C+$/u.test(m)&&!/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\\u200C+$/,""):""}):c})((richDestTitle(m[3] || m[4] || m[5] || "")
+      .trim())).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") };
     defLine[i] = key;
     if (labelWrapIdx >= 0) wrapLine[labelWrapIdx] = key;
     if (wrapIdx >= 0) wrapLine[wrapIdx] = key;
@@ -20892,8 +20935,9 @@ function resolveRichRefs(text) {
   if (!Object.keys(defs).length) return s;
   var used = Object.create(null);
   function inline(label, def, image) {
-    var title = def.title.replace(/"/g, "");
-    return (image ? "!" : "") + "[" + label + "](" + def.href +
+    var title = def.title.replace(/([\\\\"])/g, "\\\\$1");
+    return (image ? "!" : "") + "[" + label + "](" +
+      def.href.replace(/([()\\\\])/g, "\\\\$1") +
       (title ? " \\"" + title + "\\"" : "") + ")";
   }
   function resolveLine(line) {
@@ -20905,8 +20949,8 @@ function resolveRichRefs(text) {
      * form whole, or the generic passes below would
      * rewrite one half and strand the other. */
     function linkedDest(def) {
-      var title = def.title.replace(/\\"/g, "");
-      return "(" + def.href +
+      var title = def.title.replace(/([\\\\"])/g, "\\\\$1");
+      return "(" + def.href.replace(/([()\\\\])/g, "\\\\$1") +
         (title ? " \\"" + title + "\\"" : "") + ")";
     }
     masked = masked.replace(
