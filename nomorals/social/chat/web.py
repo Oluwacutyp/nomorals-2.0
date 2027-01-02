@@ -1779,15 +1779,20 @@ function applyTranscriptUpdate(entries, update) {
  * nothing to copy and say so in words instead of copying the
  * tombstone or a synthetic "[image: name]" label. */
 function copyAttachments(entry) {
-  var raw = [];
-  if (entry && Array.isArray(entry.attachments)) {
-    raw = entry.attachments.slice(0, 10);
-  } else if (entry && entry.media) {
-    raw = [entry.media];
-  }
-  var out = [];
+  var out = [], seen = Object.create(null);
+  /* Clean and dedupe before cap: junk or
+   * duplicate rows must never fill the ten and
+   * evict the honest attachment; a junk list
+   * never suppresses honest media. */
+  function collect(raw) {
   raw.forEach(function (m) {
+    if (out.length >= 10) return;
     if (!m || typeof m !== "object") return;
+    if (typeof m.id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(m.id)) {
+      if (seen[m.id]) return;
+      seen[m.id] = true;
+    }
     var kind = ["image", "audio", "video", "document"]
       .indexOf(m.kind) >= 0 ? m.kind : "document";
     var cap = String(m.caption || "");
@@ -1801,6 +1806,13 @@ function copyAttachments(entry) {
     }
     out.push(item);
   });
+  }
+  if (entry && Array.isArray(entry.attachments)) {
+    collect(entry.attachments);
+  }
+  if (!out.length && entry && entry.media) {
+    collect([entry.media]);
+  }
   /* An edited owner entry's first caption mirrors its
    * edited words; a stale descriptor caption must not
    * resurrect edited-out words as copyable text. */
@@ -14296,9 +14308,13 @@ function repairEditedCaption(entry, list) {
 }
 function entryAttachmentList(entry) {
   var list = [], seen = Object.create(null);
+  /* Clean and dedupe before cap: junk, bad-id
+   * or duplicate rows must never fill the ten
+   * and evict the honest descriptor. */
   (entry && Array.isArray(entry.attachments)
-    ? entry.attachments.slice(0, 10) : [])
+    ? entry.attachments : [])
     .forEach(function (m) {
+      if (list.length >= 10) return;
       var d = exportAttachment(m);
       if (d && !seen[d.id]) {
         seen[d.id] = true; list.push(d);
