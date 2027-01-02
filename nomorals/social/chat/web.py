@@ -530,6 +530,14 @@ h2.richheading{font-size:1.22em}
 h3.richheading{font-size:1.12em}
 h4.richheading,h5.richheading,h6.richheading{font-size:1.02em}
 .richquote{margin:.4em 0;padding:2px 10px;border-left:3px solid var(--accent);opacity:.92}
+.richalert{margin:.4em 0;padding:6px 10px;border-left:3px solid var(--accent);border-radius:0 8px 8px 0;background:rgba(127,127,127,.08)}
+.richalert-title{font-weight:700;margin-bottom:2px}
+.richalert>:last-child{margin-bottom:0}
+.richalert-note{border-left-color:#6ea8fe}
+.richalert-tip{border-left-color:#3fb68b}
+.richalert-important{border-left-color:#b07fe8}
+.richalert-warning{border-left-color:#e0a63c}
+.richalert-caution{border-left-color:#e05555}
 .richlist{margin:.35em 0;padding-left:1.5em}
 .richli{margin:.15em 0}.richtask{list-style:none;margin-left:-1.5em}.richtask-box{margin:0 .45em 0 .1em;vertical-align:baseline}.richtask-done{opacity:.65}
 .richli-1{margin-left:1.2em}
@@ -16761,7 +16769,19 @@ function parseRichBlocks(text) {
         quote.push(lines[i].replace(/^\\s{0,3}>\\s?/, ""));
         i++;
       }
-      out.push({ type: "quote", text: quote.join("\\n") });
+      var alertM = quote.length && quote[0].match(
+        /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \\t]*(.*)$/i);
+      if (alertM) {
+        var kind = alertM[1].toLowerCase();
+        var body = quote.slice(1);
+        if (alertM[2].trim()) body.unshift(alertM[2]);
+        out.push({ type: "alert", kind: kind,
+          title: kind.charAt(0).toUpperCase() +
+            kind.slice(1),
+          text: body.join("\\n") });
+      } else {
+        out.push({ type: "quote", text: quote.join("\\n") });
+      }
       continue;
     }
     var table = parseTableAt(lines, i);
@@ -17026,6 +17046,23 @@ function appendRichBlocks(parent, text, prefix, codeClass,
       appendRichBlocks(det, b.text, prefix, codeClass,
         fnCtx);
       parent.appendChild(det);
+    } else if (b.type === "alert") {
+      var box = document.createElement("div");
+      box.className = prefix + "alert" + " " +
+        prefix + "alert-" + b.kind;
+      box.setAttribute("role", "note");
+      var head = document.createElement("div");
+      head.className = prefix + "alert-title";
+      var icons = { note: "ⓘ", tip: "✦",
+        important: "❗", warning: "⚠", caution: "⛔" };
+      head.textContent = (icons[b.kind] || "ⓘ") +
+        " " + b.title;
+      box.appendChild(head);
+      if (b.text) {
+        appendRichBlocks(box, b.text, prefix, codeClass,
+          fnCtx);
+      }
+      parent.appendChild(box);
     } else if (b.type === "footnotes") {
       var notes = document.createElement("ol");
       notes.className = prefix + "footnotes";

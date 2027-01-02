@@ -16795,7 +16795,19 @@ function parseRichBlocks(text) {
         quote.push(lines[i].replace(/^\s{0,3}>\s?/, ""));
         i++;
       }
-      out.push({ type: "quote", text: quote.join("\n") });
+      var alertM = quote.length && quote[0].match(
+        /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(.*)$/i);
+      if (alertM) {
+        var kind = alertM[1].toLowerCase();
+        var body = quote.slice(1);
+        if (alertM[2].trim()) body.unshift(alertM[2]);
+        out.push({ type: "alert", kind: kind,
+          title: kind.charAt(0).toUpperCase() +
+            kind.slice(1),
+          text: body.join("\n") });
+      } else {
+        out.push({ type: "quote", text: quote.join("\n") });
+      }
       continue;
     }
     var table = parseTableAt(lines, i);
@@ -17060,6 +17072,23 @@ function appendRichBlocks(parent, text, prefix, codeClass,
       appendRichBlocks(det, b.text, prefix, codeClass,
         fnCtx);
       parent.appendChild(det);
+    } else if (b.type === "alert") {
+      var box = document.createElement("div");
+      box.className = prefix + "alert" + " " +
+        prefix + "alert-" + b.kind;
+      box.setAttribute("role", "note");
+      var head = document.createElement("div");
+      head.className = prefix + "alert-title";
+      var icons = { note: "ⓘ", tip: "✦",
+        important: "❗", warning: "⚠", caution: "⛔" };
+      head.textContent = (icons[b.kind] || "ⓘ") +
+        " " + b.title;
+      box.appendChild(head);
+      if (b.text) {
+        appendRichBlocks(box, b.text, prefix, codeClass,
+          fnCtx);
+      }
+      parent.appendChild(box);
     } else if (b.type === "footnotes") {
       var notes = document.createElement("ol");
       notes.className = prefix + "footnotes";
