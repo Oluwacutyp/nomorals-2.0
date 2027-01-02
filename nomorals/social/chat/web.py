@@ -739,7 +739,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="recdiscard" type="button">Discard</button>
 <button id="recagain" type="button">Re-record</button></span>
 <button id="send" type="submit">Send</button>
-<span id="draftstatus" role="status"></span>
+<span id="draftstatus" role="status"></span><span id="charcount" role="status" hidden></span>
 <div id="schedbox"><label>Send later
 <input id="schedwhen" type="datetime-local"></label>
 <button id="schedbtn" type="button">Schedule</button>
@@ -2852,6 +2852,38 @@ function editCancelPlan(text, base) {
   };
 }
 /* editcancel:end */
+/* charcap:start — pure character-cap counter
+ * logic, node-tested by extraction, identical
+ * in both UIs. Neither UI showed how close the
+ * composer or an edit box was to the 20000
+ * cap: pasting long text discovered it only
+ * at Send/Save refusal, with no count of how
+ * much to shorten by. From 18000 a live
+ * counter names the count; over the cap it
+ * names the exact overage. Below that it
+ * stays silent; junk never shows one. */
+var CHAR_CAP = 20000;
+var CHAR_CAP_WARN = 18000;
+function charCapNum(n) {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+function charCapPlan(text) {
+  if (typeof text !== "string" ||
+      text.length < CHAR_CAP_WARN)
+    return { show: false, over: false, label: "" };
+  var n = text.length;
+  if (n > CHAR_CAP)
+    return { show: true, over: true,
+      label: charCapNum(n) + " / " +
+        charCapNum(CHAR_CAP) + " characters \u2014 " +
+        charCapNum(n - CHAR_CAP) +
+        " over; shorten before sending." };
+  return { show: true, over: false,
+    label: charCapNum(n) + " / " +
+      charCapNum(CHAR_CAP) + " characters \u2014 " +
+      charCapNum(CHAR_CAP - n) + " left." };
+}
+/* charcap:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -15997,8 +16029,17 @@ box.setAttribute("data-edit-id",e.id);
 openEditBoxes[e.id]={base:restored?restored.base:e.text,
 warned:!!(restored&&restored.warned)};
 row.appendChild(box);
-growBox(box);
-box.addEventListener("input",function(){growBox(box);});
+var editCount=document.createElement("div");
+editCount.className="editcharcount";
+editCount.setAttribute("role","status");
+row.appendChild(editCount);
+function refreshEditCount(){
+var plan=charCapPlan(box.value);
+editCount.textContent=plan.label;
+editCount.hidden=!plan.show;}
+growBox(box);refreshEditCount();
+box.addEventListener("input",function(){growBox(box);
+refreshEditCount();});
 if(!restored||restored.focus)box.focus();
 if(restored&&restored.focus&&
 typeof restored.selStart==="number"&&box.setSelectionRange){
@@ -16009,7 +16050,7 @@ save.className="editbtn";save.textContent="Save edit";
 var cancel=document.createElement("button");cancel.type="button";
 cancel.className="editbtn";cancel.textContent="Cancel";
 function done(){delete openEditBoxes[e.id];
-[box,save,cancel].forEach(function(n){
+[box,editCount,save,cancel].forEach(function(n){
 if(n.parentNode)n.parentNode.removeChild(n);});}
 cancel.onclick=function(){
 var st=openEditBoxes[e.id]||{};
@@ -20548,8 +20589,14 @@ Array.prototype.forEach.call(
 document.querySelectorAll(".editbox"),growBox);}
 window.addEventListener("resize",function(){
 growComposer();growEditBoxes();});
+function refreshCharCount(){
+var input=document.getElementById("text"),
+node=document.getElementById("charcount");
+if(!input||!node)return;
+var plan=charCapPlan(input.value);
+node.textContent=plan.label;node.hidden=!plan.show;}
 function slashComposerWritten(){
-growComposer();
+growComposer();refreshCharCount();
 if(typeof slashState==="undefined"||!slashState)return;
 if(slashWritePlan(slashState.open,
 slashState.pending).update)slashUpdate();}
@@ -20576,7 +20623,7 @@ slashState.items=[];slashState.active=-1;
 slashRender("Command suggestions unavailable — "+
 "typing and sending still work.");});},120);}
 document.getElementById("text").addEventListener("input",function(){
-growComposer();saveDraft();slashUpdate();});
+growComposer();refreshCharCount();saveDraft();slashUpdate();});
 document.getElementById("text").addEventListener("keydown",function(ev){
 var action=slashKeyAction(ev.key,slashState.open,
 slashState.items.length);
@@ -21084,7 +21131,7 @@ else if(!typing&&
 document.getElementById("search").value){
 ev.preventDefault();clearTranscriptSearch();}
 });})();
-restoreDraft();growComposer();
+restoreDraft();growComposer();refreshCharCount();
 loadOutbox();ensureQueuedEntries();recoverSending();
 if(outbox.length)renderAll();
 scheduleOutbox(0);

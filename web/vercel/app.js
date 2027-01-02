@@ -2640,6 +2640,38 @@ function editCancelPlan(text, base) {
   };
 }
 /* editcancel:end */
+/* charcap:start — pure character-cap counter
+ * logic, node-tested by extraction, identical
+ * in both UIs. Neither UI showed how close the
+ * composer or an edit box was to the 20000
+ * cap: pasting long text discovered it only
+ * at Send/Save refusal, with no count of how
+ * much to shorten by. From 18000 a live
+ * counter names the count; over the cap it
+ * names the exact overage. Below that it
+ * stays silent; junk never shows one. */
+var CHAR_CAP = 20000;
+var CHAR_CAP_WARN = 18000;
+function charCapNum(n) {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+function charCapPlan(text) {
+  if (typeof text !== "string" ||
+      text.length < CHAR_CAP_WARN)
+    return { show: false, over: false, label: "" };
+  var n = text.length;
+  if (n > CHAR_CAP)
+    return { show: true, over: true,
+      label: charCapNum(n) + " / " +
+        charCapNum(CHAR_CAP) + " characters \u2014 " +
+        charCapNum(n - CHAR_CAP) +
+        " over; shorten before sending." };
+  return { show: true, over: false,
+    label: charCapNum(n) + " / " +
+      charCapNum(CHAR_CAP) + " characters \u2014 " +
+      charCapNum(CHAR_CAP - n) + " left." };
+}
+/* charcap:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -15918,9 +15950,19 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       base: restored ? restored.base : entry.text,
       warned: !!(restored && restored.warned) };
     bubble.appendChild(box);
+    var editCount = el("div", "edit-char-count field-hint");
+    editCount.setAttribute("role", "status");
+    bubble.appendChild(editCount);
+    function refreshEditCount() {
+      var plan = charCapPlan(box.value);
+      editCount.textContent = plan.label;
+      editCount.hidden = !plan.show;
+    }
     growBox(box);
+    refreshEditCount();
     box.addEventListener("input", function () {
       growBox(box);
+      refreshEditCount();
     });
     if (!restored || restored.focus) box.focus();
     if (restored && restored.focus &&
@@ -15939,7 +15981,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     cancel.type = "button";
     function done() {
       delete openEditBoxes[entry.id];
-      [box, save, cancel].forEach(function (n) {
+      [box, editCount, save, cancel].forEach(function (n) {
         if (n.parentNode) n.parentNode.removeChild(n);
       });
     }
@@ -24286,8 +24328,16 @@ function viewFocusPlan(savedKey, view, keys) {
     growComposer();
     growEditBoxes();
   });
+  function refreshCharCount() {
+    var input = $("chat-input"), node = $("chat-char-count");
+    if (!input || !node) return;
+    var plan = charCapPlan(input.value);
+    node.textContent = plan.label;
+    node.hidden = !plan.show;
+  }
   function slashComposerWritten() {
     growComposer();
+    refreshCharCount();
     if (typeof slashState === "undefined" ||
         !slashState) return;
     if (slashWritePlan(slashState.open,
@@ -24329,6 +24379,7 @@ function viewFocusPlan(savedKey, view, keys) {
   }
   $("chat-input").addEventListener("input", function () {
     growComposer();
+    refreshCharCount();
     saveDraft();
     slashUpdate();
   });
@@ -25244,6 +25295,7 @@ function viewFocusPlan(savedKey, view, keys) {
   loadChatState();
   restoreDraft();
   growComposer();
+  refreshCharCount();
   wireUnread();
   if (chatTranscript.length) {
     renderChatAll();

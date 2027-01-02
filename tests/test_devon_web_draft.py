@@ -139,6 +139,7 @@ console.log(JSON.stringify(out));
                 # autosave still runs on every keystroke.
                 '$("chat-input").addEventListener("input", '
                 'function () {\n    growComposer();\n'
+                '    refreshCharCount();\n'
                 '    saveDraft();\n    slashUpdate();',
                 "restoreDraft();",
                 "clearDraft();",
@@ -154,7 +155,7 @@ console.log(JSON.stringify(out));
                 'var DKEY="devon.console.draft.v1";',
                 'document.getElementById("text")'
                 '.addEventListener("input",function(){\n'
-                'growComposer();saveDraft();slashUpdate();});',
+                'growComposer();refreshCharCount();saveDraft();slashUpdate();});',
                 "restoreDraft();",
                 "clearDraft();",
                 "localStorage.setItem(DKEY,",
