@@ -18645,7 +18645,19 @@ function richAnchorTarget(raw) {
  * logical-or stay literal, as they render.  A
  * shortcode inside code stays literal words at any
  * tick run, and a wrapped setext or tabbed heading
- * joins its words with a hyphen. */
+ * joins its words with a hyphen.  An underscore
+ * between word characters (snake_case), inside a
+ * code span, or escaped is a visible word character
+ * and rides the slug GitHub-style; emphasis and
+ * boundary underscores drop.  A Discord mention,
+ * role or channel slugs its rendered generic word
+ * (user/role/channel) and an unknown custom emoji
+ * its visible name -- the id never rides the slug,
+ * so code-span, escaped, invalid and spoiler-hidden
+ * forms mint neither word nor id, a known custom
+ * emoji drops like a rendered shortcode, and a
+ * timestamp drops rather than minting a locale or
+ * relative date anchor that would rot. */
 function richHeadingSlug(text) {
   var raw = String(
     text === undefined || text === null ? "" : text);
@@ -18685,8 +18697,40 @@ function richHeadingSlug(text) {
       "$1")
     .replace(
       /!?\\[([^\\]]*)\\]\\((?:<[^<>]*>[^()]*|[^()]*)\\)/g,
-      "$1")
-    .replace(/<[^<>]*>/g, "");
+      "$1");
+  if (typeof richDiscordAt === "function") {
+    /* Discord forms slug the words the reader saw,
+     * scanning past code spans and escapes exactly
+     * as the inline parser does, so a literal form
+     * in code or escaped mints no generic word.
+     * Timestamps stay for the tag strip below. */
+    var dout = "", di = 0;
+    while (di < s.length) {
+      var dch = s.charAt(di);
+      if (dch === "\\\\" && di + 1 < s.length &&
+          /[!-\\/:-@\\[-`{-~]/.test(s.charAt(di + 1))) {
+        dout += s.slice(di, di + 2); di += 2; continue;
+      }
+      if (dch === "`" &&
+          typeof richCodeSpanAt === "function") {
+        var dspan = richCodeSpanAt(s, di);
+        if (dspan) {
+          dout += s.slice(di, di + dspan.length);
+          di += dspan.length; continue;
+        }
+      }
+      if (dch === "<") {
+        var dhit = richDiscordAt(s, di);
+        if (dhit && dhit.token.type !== "time") {
+          dout += dhit.token.text;
+          di += dhit.length; continue;
+        }
+      }
+      dout += dch; di++;
+    }
+    s = dout;
+  }
+  s = s.replace(/<[^<>]*>/g, "");
   if (typeof richEmojiShortcodes === "function") {
     /* Expand shortcodes outside code spans only; a
      * multi-tick span can hold a tick and a shortcode
@@ -18705,10 +18749,49 @@ function richHeadingSlug(text) {
     }
     s = out + richEmojiShortcodes(plain);
   }
-  s = s.replace(/[`*_~]/g, "")
+  /* Park a visible underscore (between word
+   * characters, in code, or escaped) so the marker
+   * strip below cannot eat it; emphasis and
+   * boundary underscore runs drop whole. */
+  s = s.replace(/\\uE010/g, "");
+  var uout = "", ui = 0;
+  while (ui < s.length) {
+    var uch = s.charAt(ui);
+    if (uch === "\\\\" && ui + 1 < s.length &&
+        /[!-\\/:-@\\[-`{-~]/.test(s.charAt(ui + 1))) {
+      uout += s.charAt(ui + 1) === "_"
+        ? "\\uE010" : s.slice(ui, ui + 2);
+      ui += 2; continue;
+    }
+    if (uch === "`" &&
+        typeof richCodeSpanAt === "function") {
+      var uspan = richCodeSpanAt(s, ui);
+      if (uspan) {
+        uout += uspan.text.replace(/_/g, "\\uE010");
+        ui += uspan.length; continue;
+      }
+    }
+    if (uch === "_") {
+      var uend = ui;
+      while (uend < s.length &&
+             s.charAt(uend) === "_") uend++;
+      var uprev = ui > 0 ? s.charAt(ui - 1) : "";
+      var unext = uend < s.length
+        ? s.charAt(uend) : "";
+      if (/[\\p{L}\\p{N}]/u.test(uprev) &&
+          /[\\p{L}\\p{N}]/u.test(unext)) {
+        uout += s.slice(ui, uend)
+          .replace(/_/g, "\\uE010");
+      }
+      ui = uend; continue;
+    }
+    uout += uch; ui++;
+  }
+  s = uout.replace(/[`*~]/g, "")
     .trim().toLowerCase()
-    .replace(/[^\\p{L}\\p{N} _-]/gu, "")
-    .replace(/ /g, "-");
+    .replace(/[^\\p{L}\\p{N} _\\-\\uE010]/gu, "")
+    .replace(/ /g, "-")
+    .replace(/\\uE010/g, "_");
   return richHtmlCap(s);
 }
 /* Duplicate heading anchors allocate GitHub-style:
