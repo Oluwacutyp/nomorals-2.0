@@ -2240,6 +2240,9 @@ function readAloudSpeechText(raw) {
   text = text.replace(
     /<(script|style)\\b[^<>]*>[\\s\\S]*?<\\/\\1\\s*>/gi,
     " ");
+  text = text.replace(
+    /<pre\\b[^<>]*>[\\s\\S]*?<\\/pre\\s*>/gi,
+    " Code block skipped. ");
   var speechCode = [];
   text = text.replace(/``([\\s\\S]*?)``|`([^`]+)`/g,
     function (whole, dbl, sgl) {
@@ -15939,7 +15942,7 @@ function extractEntryLinks(text) {
   s = richMaskCodeSpans(s, codeSpans)
     .replace(/\\u0000[0-9]+\\u0000/g, " ");
   s = s.replace(
-    /<(script|style)\\b[^<>]*>[\\s\\S]*?<\\/\\1\\s*>/gi,
+    /<(script|style|pre)\\b[^<>]*>[\\s\\S]*?<\\/\\1\\s*>/gi,
     " ");
   s = resolveRichRefs(s);
   /* Nothing inside a spoiler lists: the panel must
@@ -16564,6 +16567,8 @@ function copyFeedbackText(ok) {
 function extractEntryCode(text) {
   var s = String(text === undefined || text === null ? "" : text)
     .slice(0, 20000).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])\\uD83C[\\uDDE6-\\uDDFF]$/, "$1");
+  s = typeof richPreBlocks === "function"
+    ? richPreBlocks(s) : s;
   var out = [];
   function collect(text, depth) {
     parseCodeSegments(text).forEach(function (seg) {
@@ -16749,7 +16754,11 @@ function codeItemLabel(item) {
  * figure captions) converts to the same blocks as
  * markdown when a block tag starts a line; script
  * and style contents drop whole, prose mentions
- * and code spans stay literal.
+ * and code spans stay literal. A line-start <pre>
+ * becomes a fenced code block (language class,
+ * highlight spans stripped, entities decoded),
+ * so it copies, lists and is skipped in speech
+ * exactly like a markdown fence.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 /* HTML entities a model emits when it copies from a web
@@ -17973,14 +17982,58 @@ function richHtmlQuotes(s) {
     rest = rest.slice(closeEnd);
   }
 }
+/* A line-start <pre> block -- code, logs or terminal
+ * output copied from a web page -- becomes the same
+ * fenced code block as markdown: language from a
+ * language-* class on <pre> or its <code>, highlight
+ * spans stripped, entities decoded, indentation kept.
+ * The fence run outgrows any backtick run inside, so
+ * code holding a fence survives whole. An empty <pre>
+ * drops; prose mentions and unclosed forms never
+ * reach here. The optional stash callback parks the
+ * fence behind a placeholder while the rest of the
+ * block HTML converts around it. */
+function richPreBlocks(s, stash) {
+  return s.replace(
+    /(^|\\n)[ \\t]{0,3}<pre\\b([^<>]*)>([\\s\\S]*?)<\\/pre\\s*>/gi,
+    function (whole, lead, attrs, inner) {
+      var codeM = inner.match(/^\\s*<code\\b([^<>]*)>/i);
+      var langM = (attrs + " " +
+        (codeM ? codeM[1] : ""))
+        .match(/language-([A-Za-z0-9_+-]{1,30})/i);
+      var body = inner
+        .replace(/^\\s*<code\\b[^<>]*>/i, "")
+        .replace(/<\\/code\\s*>\\s*$/i, "")
+        .replace(/<br\\s*\\/?>/gi, "\\n")
+        .replace(/<[^>]+>/g, "");
+      body = decodeRichEntities(body)
+        .replace(/^\\r?\\n/, "")
+        .replace(/\\s+$/, "");
+      if (!body.trim()) return lead + "\\n\\n";
+      var run = 3, m;
+      var runs = body.match(/`+/g) || [];
+      for (var r = 0; r < runs.length; r++)
+        run = Math.max(run, runs[r].length + 1);
+      var fence = "";
+      while (fence.length < run) fence += "`";
+      var block = fence + (langM ? langM[1] : "") +
+        "\\n" + body + "\\n" + fence;
+      return lead + "\\n\\n" +
+        (stash ? stash(block) : block) + "\\n\\n";
+    });
+}
 function richBlockHtml(text) {
   var s = String(
     text === undefined || text === null ? "" : text);
-  if (!/(^|\\n)[ \\t]{0,3}<\\/?(h[1-6]|p|ul|ol|li|blockquote|table|dl|div|section|article|main|header|footer|figure|figcaption|hr)\\b/i
+  if (!/(^|\\n)[ \\t]{0,3}<\\/?(h[1-6]|p|ul|ol|li|blockquote|table|dl|div|section|article|main|header|footer|figure|figcaption|hr|pre)\\b/i
       .test(s)) return s;
   var spans = [];
   s = s.replace(/(`+)([\\s\\S]*?)\\1/g, function (whole) {
     spans.push(whole);
+    return "\\uE004" + (spans.length - 1) + "\\uE005";
+  });
+  s = richPreBlocks(s, function (block) {
+    spans.push(block);
     return "\\uE004" + (spans.length - 1) + "\\uE005";
   });
   s = s.replace(
