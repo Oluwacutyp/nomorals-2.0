@@ -20162,6 +20162,31 @@ function resolveRichRefs(text) {
   function norm(id) {
     return String(id).replace(/\s+/g, " ").trim().toLowerCase();
   }
+  /* Fenced code is code: a reference or a definition
+   * inside one stays exact, never rewritten in place
+   * or dropped as used.  Quote markers strip before
+   * the marker test, so a fence inside a quote counts
+   * too; a backtick fence whose info string holds a
+   * backtick is an inline code span, not a fence. */
+  var fenceLine = [], fenceOpen = null;
+  for (i = 0; i < lines.length; i++) {
+    var bareLine = lines[i].replace(
+      /^(\s{0,3}>\s?)+/, "");
+    var fenceM = bareLine.match(
+      /^\s{0,3}(`{3,}|~{3,})([^\n]*)$/);
+    if (fenceOpen) {
+      fenceLine.push(true);
+      if (fenceM && fenceM[1].charAt(0) ===
+            fenceOpen.charAt(0) &&
+          fenceM[1].length >= fenceOpen.length &&
+          !fenceM[2].trim()) fenceOpen = null;
+    } else if (fenceM &&
+        !(fenceM[1].charAt(0) === "`" &&
+          fenceM[2].indexOf("`") !== -1)) {
+      fenceLine.push(true);
+      fenceOpen = fenceM[1];
+    } else fenceLine.push(false);
+  }
   /* A title wrapped to the line right after its
    * definition: a lone quoted / parenthesised line.
    * A blank line or any other words break the
@@ -20176,19 +20201,38 @@ function resolveRichRefs(text) {
   }
   for (i = 0; i < lines.length; i++) {
     defLine.push("");
+    if (fenceLine[i] || wrapLine[i]) continue;
     var defIndent = lines[i].match(/^\s{0,3}/)[0].length;
-    var defLab = richBracketLabelAt(lines[i], defIndent);
+    /* A definition label may itself wrap over one
+     * soft line break ("[docs\nmore]: url"), the
+     * same wrap an inline label already allows. */
+    var defText = lines[i], labelWrapIdx = -1;
+    if (!richBracketLabelAt(lines[i], defIndent) &&
+        lines[i].charAt(defIndent) === "[" &&
+        i + 1 < lines.length && !fenceLine[i + 1] &&
+        lines[i + 1].trim()) {
+      var joinedDef = lines[i] + "\n" + lines[i + 1];
+      var joinedLab = richBracketLabelAt(
+        joinedDef, defIndent);
+      if (joinedLab &&
+          joinedLab.label.indexOf("\n") !== -1) {
+        defText = joinedDef;
+        labelWrapIdx = i + 1;
+      }
+    }
+    var defLab = richBracketLabelAt(defText, defIndent);
     m = defLab && defLab.label.length >= 1 &&
         defLab.label.length <= 100
-      ? lines[i].slice(defIndent + defLab.length).match(
+      ? defText.slice(defIndent + defLab.length).match(
         /^:[ \t]*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/)
       : null;
     var wrapIdx = -1;
     if (!m && defLab && defLab.label.length >= 1 &&
         defLab.label.length <= 100 &&
         defLab.label.charAt(0) !== "^" &&
+        labelWrapIdx < 0 &&
         /^:[ \t]*$/.test(
-          lines[i].slice(defIndent + defLab.length)) &&
+          defText.slice(defIndent + defLab.length)) &&
         i + 1 < lines.length) {
       m = lines[i + 1].match(
         /^[ \t]{0,3}(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/);
@@ -20206,7 +20250,8 @@ function resolveRichRefs(text) {
     var titleIdx = -1;
     if (m[3] === undefined && m[4] === undefined &&
         m[5] === undefined) {
-      var candIdx = (wrapIdx >= 0 ? wrapIdx : i) + 1;
+      var candIdx =
+        Math.max(wrapIdx, labelWrapIdx, i) + 1;
       var candTitle = wrappedTitle(candIdx);
       if (candTitle !== null) {
         m[3] = candTitle; titleIdx = candIdx;
@@ -20215,6 +20260,7 @@ function resolveRichRefs(text) {
     defs[key] = { href: href,
       title:(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]$/u.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*(?:\u200D[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*)*))(?:[\u200C\u200D])?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+|[\u200C\r]+)$/u,function(m){return m.length>1&&/\u200C+$/.test(m)&&!/^[\u200C\r]+$/.test(m)&&!/^[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+\u200C+$/u.test(m)&&!/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\u200C+$/,""):""}):c})((m[3] || m[4] || m[5] || "").trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2") };
     defLine[i] = key;
+    if (labelWrapIdx >= 0) wrapLine[labelWrapIdx] = key;
     if (wrapIdx >= 0) wrapLine[wrapIdx] = key;
     if (titleIdx >= 0) wrapLine[titleIdx] = key;
   }
@@ -20239,7 +20285,7 @@ function resolveRichRefs(text) {
         (title ? " \"" + title + "\"" : "") + ")";
     }
     masked = masked.replace(
-      /\[!\[([^\]\n]*)\]\[([^\]\n]*)\]\]\[([^\]\n]*)\]/g,
+      /\[!\[((?:[^\]\n]|\n(?!\n))*)\]\[((?:[^\]\n]|\n(?!\n))*)\]\]\[((?:[^\]\n]|\n(?!\n))*)\]/g,
       function (whole, alt, imgId, destId, offset,
           wholeLine) {
         if (offset > 0 && wholeLine[offset - 1] === "\\") {
@@ -20254,7 +20300,7 @@ function resolveRichRefs(text) {
           linkedDest(destDef);
       });
     masked = masked.replace(
-      /\[!\[([^\]\n]*)\]\((https?:\/\/[^\s()]+(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?)\)\]\[([^\]\n]*)\]/g,
+      /\[!\[((?:[^\]\n]|\n(?!\n))*)\]\((https?:\/\/[^\s()]+(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?)\)\]\[((?:[^\]\n]|\n(?!\n))*)\]/g,
       function (whole, alt, imgPart, destId, offset,
           wholeLine) {
         if (offset > 0 && wholeLine[offset - 1] === "\\") {
@@ -20268,7 +20314,7 @@ function resolveRichRefs(text) {
           linkedDest(destDef);
       });
     masked = masked.replace(
-      /\[!\[([^\]\n]*)\]\[([^\]\n]*)\]\]\(([^()\n]+)\)/g,
+      /\[!\[((?:[^\]\n]|\n(?!\n))*)\]\[((?:[^\]\n]|\n(?!\n))*)\]\]\(([^()\n]+)\)/g,
       function (whole, alt, imgId, dest, offset,
           wholeLine) {
         if (offset > 0 && wholeLine[offset - 1] === "\\") {
@@ -20335,11 +20381,52 @@ function resolveRichRefs(text) {
         return spans[Number(idx)] || whole;
       });
   }
-  var out = [];
+  /* A reference label or id may wrap over soft line
+   * breaks, like an inline label: while a line leaves
+   * a bracket open (code spans and escaped brackets
+   * do not count), the next paragraph line joins it
+   * before resolving.  A blank line, a definition, a
+   * fence or a new block still ends the construct, so
+   * paragraphs never fuse and code stays exact. */
+  function openBrackets(text) {
+    var spans = [];
+    var masked = richMaskCodeSpans(text, spans)
+      .replace(/\\\]/g, "");
+    var depth = 0;
+    for (var k = 0; k < masked.length; k++) {
+      if (masked.charAt(k) === "[") depth++;
+      else if (masked.charAt(k) === "]" && depth) depth--;
+    }
+    return depth;
+  }
+  function refBlockStart(line) {
+    return /^\s{0,3}(#{1,6}\s|>|<details\b)/i.test(line) ||
+      /^\s{0,6}([-*+]|[0-9]{1,9}[.)])\s+\S/.test(line) ||
+      /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line);
+  }
+  var out = lines.map(function () { return null; });
   for (i = 0; i < lines.length; i++) {
-    if (!defLine[i] && !wrapLine[i]) {
-      out.push(resolveLine(lines[i]));
-    } else out.push(null);
+    if (defLine[i] || wrapLine[i]) continue;
+    if (fenceLine[i] || !lines[i].trim()) {
+      out[i] = lines[i];
+      continue;
+    }
+    var group = [lines[i]], j = i;
+    while (openBrackets(group.join("\n")) > 0 &&
+        j + 1 < lines.length && lines[j + 1].trim() &&
+        !defLine[j + 1] && !wrapLine[j + 1] &&
+        !fenceLine[j + 1] &&
+        !refBlockStart(lines[j + 1])) {
+      j++;
+      group.push(lines[j]);
+    }
+    var resolvedGroup =
+      resolveLine(group.join("\n")).split("\n");
+    for (var k2 = i; k2 <= j; k2++) {
+      out[k2] = resolvedGroup[k2 - i] !== undefined
+        ? resolvedGroup[k2 - i] : "";
+    }
+    i = j;
   }
   var kept = [];
   for (i = 0; i < lines.length; i++) {
