@@ -11461,11 +11461,18 @@ function cleanOutbox(raw) {
     if (!item) return;
     /* Duplicate id: the higher-attempts
      * retry copy wins, never a backoff
-     * reset to the first copy. */
+     * reset to the first copy; equal
+     * attempts, a present not-older queued
+     * time lets the later row win. */
     if (seen[item.client_id] !== undefined) {
       var kept = out[seen[item.client_id]];
       if ((item.attempts || 0) >
-          (kept.attempts || 0)) {
+            (kept.attempts || 0) ||
+          ((item.attempts || 0) ===
+             (kept.attempts || 0) &&
+           item.queued_ts &&
+           item.queued_ts >=
+             (kept.queued_ts || 0))) {
         out[seen[item.client_id]] = item;
       }
       return;
@@ -11939,11 +11946,18 @@ function cleanSyncedOutbox(raw) {
   raw.forEach(function (entry) {
     var item = cleanSyncedOutboxItem(entry);
     if (!item) return;
-    /* Duplicate id: higher attempts wins. */
+    /* Duplicate id: higher attempts wins;
+     * equal attempts, a present not-older
+     * queued time lets the later row win. */
     if (seen[item.client_id] !== undefined) {
       var kept = out[seen[item.client_id]];
       if ((item.attempts || 0) >
-          (kept.attempts || 0)) {
+            (kept.attempts || 0) ||
+          ((item.attempts || 0) ===
+             (kept.attempts || 0) &&
+           item.queued_ts &&
+           item.queued_ts >=
+             (kept.queued_ts || 0))) {
         out[seen[item.client_id]] = item;
       }
       return;
@@ -27228,13 +27242,20 @@ def _clean_synced_outbox(
             item = _clean_synced_outbox_item(entry)
             if not item:
                 continue
-            # Duplicate id: higher attempts wins.
+            # Duplicate id: higher attempts wins;
+            # equal attempts, present not-older
+            # queued_ts lets the later row win.
             held = seen.get(item["client_id"])
             if held is None:
                 seen[item["client_id"]] = len(out)
                 out.append(item)
             elif int(item.get("attempts") or 0) > \
-                    int(out[held].get("attempts") or 0):
+                    int(out[held].get("attempts") or 0) or \
+                    (int(item.get("attempts") or 0) == \
+                     int(out[held].get("attempts") or 0)
+                     and item.get("queued_ts")
+                     and item["queued_ts"] >=
+                     (out[held].get("queued_ts") or 0)):
                 out[held] = item
     # Earliest queued first, like the register
     # sort, so the load cap never evicts the

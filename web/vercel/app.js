@@ -11470,11 +11470,18 @@ function cleanOutbox(raw) {
     if (!item) return;
     /* Duplicate id: the higher-attempts
      * retry copy wins, never a backoff
-     * reset to the first copy. */
+     * reset to the first copy; equal
+     * attempts, a present not-older queued
+     * time lets the later row win. */
     if (seen[item.client_id] !== undefined) {
       var kept = out[seen[item.client_id]];
       if ((item.attempts || 0) >
-          (kept.attempts || 0)) {
+            (kept.attempts || 0) ||
+          ((item.attempts || 0) ===
+             (kept.attempts || 0) &&
+           item.queued_ts &&
+           item.queued_ts >=
+             (kept.queued_ts || 0))) {
         out[seen[item.client_id]] = item;
       }
       return;
@@ -11948,11 +11955,18 @@ function cleanSyncedOutbox(raw) {
   raw.forEach(function (entry) {
     var item = cleanSyncedOutboxItem(entry);
     if (!item) return;
-    /* Duplicate id: higher attempts wins. */
+    /* Duplicate id: higher attempts wins;
+     * equal attempts, a present not-older
+     * queued time lets the later row win. */
     if (seen[item.client_id] !== undefined) {
       var kept = out[seen[item.client_id]];
       if ((item.attempts || 0) >
-          (kept.attempts || 0)) {
+            (kept.attempts || 0) ||
+          ((item.attempts || 0) ===
+             (kept.attempts || 0) &&
+           item.queued_ts &&
+           item.queued_ts >=
+             (kept.queued_ts || 0))) {
         out[seen[item.client_id]] = item;
       }
       return;
