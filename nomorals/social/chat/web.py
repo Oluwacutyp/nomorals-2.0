@@ -663,6 +663,14 @@ button.reactbtn.on{outline:2px solid Highlight}
 button,input,select,textarea{border:1px solid ButtonText}
 #lightbox{border:1px solid CanvasText}
 }
+/* Input zoom floor: iOS Safari auto-zooms on a
+focused text-entry control below 16px. Panel
+search/date inputs had no font rule and the
+composer/search/edit boxes inherit the scaled
+body size (14.4px at small). Floor at 16px,
+still growing with large/xlarge; user zoom
+stays enabled. */
+#text,#search,textarea.editbox,input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{font-size:max(16px,calc(16px*var(--text-scale,1)))}
 </style></head><body><main>
 <h1>Devon</h1>
 <button id="themebtn" type="button" aria-label="Theme: Auto. Activate to change theme">Theme: Auto</button>

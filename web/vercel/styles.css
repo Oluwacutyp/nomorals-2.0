@@ -761,3 +761,20 @@ h6.chat-rich-heading { font-size: 1.02em; }
     border: 1px solid ButtonText; }
   .chat-lightbox { border: 1px solid CanvasText; }
 }
+
+/* Input zoom floor: iOS Safari auto-zooms the page
+ * when a focused text-entry control renders below
+ * 16px, and stays zoomed. Panel search/date inputs
+ * had no font rule (UA default), settings inputs
+ * were 15px, and composer/search/edit inherit the
+ * scaled body size (14.4px at small text size).
+ * Floor every text-entry control at 16px while
+ * still growing with large/xlarge text sizes;
+ * checkbox/radio/file open no keyboard. The
+ * viewport keeps user zoom enabled. */
+.chat-form textarea, .chat-search-bar input,
+.chat-edit-box,
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+select, textarea {
+  font-size: max(16px, calc(16px * var(--text-scale, 1)));
+}
