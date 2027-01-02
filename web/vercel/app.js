@@ -2822,7 +2822,13 @@ function jumpBehavior() {
  * plan names the direction of the first strong
  * character, skipping digits, emoji, punctuation
  * and other neutrals; junk and directionless text
- * name nothing and never flip a surface. */
+ * name nothing and never flip a surface.
+ * Framed surfaces (quote block, reply bar, media
+ * caption, lightbox caption) carry an English
+ * frame around the user's words, so their
+ * direction comes from the words first and only
+ * falls back to the frame when the words carry
+ * no strong character. */
 function textDirStrong(code) {
   if (code === 0x200F) return "rtl";
   if (code === 0x200E) return "ltr";
@@ -2854,6 +2860,11 @@ function textDirPlan(text) {
     if (dir) return dir;
   }
   return "";
+}
+function framedDirPlan(words, frame) {
+  var dir = textDirPlan(words);
+  if (dir) return dir;
+  return textDirPlan(frame);
 }
 /* textdir:end */
 /* longmsg:start \u2014 pure long-message
@@ -15050,6 +15061,26 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     var input = $("chat-input");
     if (input) applyTextDir(input, input.value);
   }
+  function applyFramedDir(node, words, frame) {
+    if (!node) return;
+    var dir = framedDirPlan(words, frame);
+    if (dir) node.dir = dir;
+    else if (node.removeAttribute)
+      node.removeAttribute("dir");
+  }
+  function paintQuoteLabel(label, quote) {
+    if (!label) return;
+    label.textContent = quoteLabel(quote, presenceSynced);
+    var q = cleanQuote(quote);
+    applyFramedDir(label, q && q.text, label.textContent);
+  }
+  function paintLightboxCaption(m) {
+    var node = $("chat-lightbox-caption");
+    if (!node) return;
+    node.textContent = m ? lightboxCaption(m) : "";
+    applyFramedDir(node, m && (m.caption || m.name),
+      node.textContent);
+  }
   function renderRichText(body, text) {
     applyTextDir(body, text);
     body.textContent = "";
@@ -16070,8 +16101,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
     }
     var bar = $("chat-reply-bar"), label = $("chat-reply-text");
     if (bar && label) {
-      label.textContent = quoteLabel(pendingReply,
-        presenceSynced);
+      paintQuoteLabel(label, pendingReply);
       bar.hidden = false;
     }
     saveDraft();
@@ -16101,8 +16131,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
     var bar = $("chat-reply-bar"),
       label = $("chat-reply-text");
     if (bar && label) {
-      label.textContent = quoteLabel(pendingReply,
-        presenceSynced);
+      paintQuoteLabel(label, pendingReply);
       bar.hidden = false;
     }
   }
@@ -16182,8 +16211,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
     var bar = $("chat-reply-bar"),
       label = $("chat-reply-text");
     if (bar && label) {
-      label.textContent =
-        quoteLabel(pendingReply, presenceSynced);
+      paintQuoteLabel(label, pendingReply);
       bar.hidden = !pendingReply;
     }
     try {
@@ -16255,8 +16283,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
       var bar = $("chat-reply-bar"),
         label = $("chat-reply-text");
       if (bar && label) {
-        label.textContent = quoteLabel(pendingReply,
-        presenceSynced);
+        paintQuoteLabel(label, pendingReply);
         bar.hidden = false;
       }
     }
@@ -16266,8 +16293,9 @@ function modalReturnPlan(hasOpener, focusWhere) {
   function quoteBlock(quote) {
     var q = cleanQuote(quote);
     if (!q) return null;
-    return el("div", "chat-quote",
-      quoteLabel(q, presenceSynced));
+    var node = el("div", "chat-quote");
+    paintQuoteLabel(node, q);
+    return node;
   }
   function replyButton(entry) {
     if (!canReply(entry)) return null;
@@ -18682,7 +18710,7 @@ function panelCacheLive(id,entries,floor){
     var img = $("chat-lightbox-img");
     var status = $("chat-lightbox-status");
     var dl = $("chat-lightbox-download");
-    $("chat-lightbox-caption").textContent = lightboxCaption(m);
+    paintLightboxCaption(m);
     $("chat-lightbox-counter").textContent =
       (index + 1) + " / " + list.length;
     $("chat-lightbox-prev").disabled = list.length < 2;
@@ -18758,7 +18786,7 @@ function panelCacheLive(id,entries,floor){
       var img = $("chat-lightbox-img");
       img.removeAttribute("src");
       img.alt = "";
-      $("chat-lightbox-caption").textContent = "";
+      paintLightboxCaption(null);
       $("chat-lightbox-download")
         .removeAttribute("href");
       closeLightbox();
@@ -18774,8 +18802,7 @@ function panelCacheLive(id,entries,floor){
     }
     lightboxState.index = plan.index;
     var m = list[plan.index];
-    $("chat-lightbox-caption").textContent =
-      lightboxCaption(m);
+    paintLightboxCaption(m);
     $("chat-lightbox-img").alt = lightboxCaption(m);
     $("chat-lightbox-counter").textContent =
       (plan.index + 1) + " / " + list.length;
@@ -18818,6 +18845,7 @@ function panelCacheLive(id,entries,floor){
     if (qb) bubble.appendChild(qb);
     var label = el("div", "chat-media-label",
       (caption ? caption + "\n" : "") + "Loading " + name + "…");
+    applyFramedDir(label, caption, label.textContent);
     bubble.appendChild(label);
     if (opts && opts.entry && opts.entry.edited) {
       bubble.appendChild(el("div", "chat-edited-mark",

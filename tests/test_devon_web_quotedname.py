@@ -194,8 +194,15 @@ process.stdout.write(JSON.stringify(out));
             self.assertIn("quoteDeviceName", source)
             self.assertIn("exportedQuote", source)
             self.assertIn("pendingReply.device", source)
+            # reply bar paints through paintQuoteLabel
+            # (audit88), which composes quoteLabel with
+            # the presence-synced device name
             self.assertIn(
-                "quoteLabel(pendingReply", source)
+                "paintQuoteLabel(label, pendingReply)",
+                source)
+            self.assertIn(
+                "quoteLabel(quote,",
+                source)
         web_py = (ROOT / "nomorals/social/chat/web.py"
                   ).read_text()
         self.assertIn('entry.get("sent_device")', web_py)

@@ -484,7 +484,7 @@ input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row audio{width:100%}.row a{color:var(--accent)}
 .row.undelivered{outline:1px dashed var(--warn)}
 .row.queued{outline:1px dashed var(--queued)}
-.quote{border-left:3px solid var(--accent);padding:2px 8px;margin-bottom:6px;
+.quote{border-inline-start:3px solid var(--accent);padding:2px 8px;margin-bottom:6px;
 color:var(--quote-text);background:var(--accent-soft);border-radius:6px;font-size:.92em}
 button.reply,button.copybtn,button.listenbtn,button.editbtn,button.deletebtn,button.pinbtn,button.savebtn,button.reactbtn{background:none;
 border:1px solid var(--line);color:var(--muted);padding:2px 10px;
@@ -3048,7 +3048,13 @@ function jumpBehavior() {
  * plan names the direction of the first strong
  * character, skipping digits, emoji, punctuation
  * and other neutrals; junk and directionless text
- * name nothing and never flip a surface. */
+ * name nothing and never flip a surface.
+ * Framed surfaces (quote block, reply bar, media
+ * caption, lightbox caption) carry an English
+ * frame around the user's words, so their
+ * direction comes from the words first and only
+ * falls back to the frame when the words carry
+ * no strong character. */
 function textDirStrong(code) {
   if (code === 0x200F) return "rtl";
   if (code === 0x200E) return "ltr";
@@ -3080,6 +3086,11 @@ function textDirPlan(text) {
     if (dir) return dir;
   }
   return "";
+}
+function framedDirPlan(words, frame) {
+  var dir = textDirPlan(words);
+  if (dir) return dir;
+  return textDirPlan(frame);
 }
 /* textdir:end */
 /* longmsg:start \u2014 pure long-message
@@ -15184,6 +15195,20 @@ else if(node.removeAttribute)node.removeAttribute("dir");}
 function refreshTextDir(){
 var input=document.getElementById("text");
 if(input)applyTextDir(input,input.value);}
+function applyFramedDir(node,words,frame){if(!node)return;
+var dir=framedDirPlan(words,frame);
+if(dir)node.dir=dir;
+else if(node.removeAttribute)node.removeAttribute("dir");}
+function paintQuoteLabel(label,quote){if(!label)return;
+label.textContent=quoteLabel(quote,presenceSynced);
+var q=cleanQuote(quote);
+applyFramedDir(label,q&&q.text,label.textContent);}
+function paintLightboxCaption(m){
+var node=document.getElementById("lightboxcaption");
+if(!node)return;
+node.textContent=m?lightboxCaption(m):"";
+applyFramedDir(node,m&&(m.caption||m.name),
+node.textContent);}
 function renderRichText(body,text){applyTextDir(body,text);
 body.textContent="";
 parseCodeSegments(text).forEach(function(seg){
@@ -16249,7 +16274,7 @@ pendingReply={id:entry.id,role:entry.role,text:entry.text};
 if(entry.sent_device)pendingReply.device=entry.sent_device;
 var bar=document.getElementById("replybar"),
 label=document.getElementById("replytext");
-if(bar&&label){label.textContent=quoteLabel(pendingReply,presenceSynced);bar.hidden=false;}
+if(bar&&label){paintQuoteLabel(label, pendingReply);bar.hidden=false;}
 saveDraft();
 var box=document.getElementById("text");if(box)box.focus();}
 function clearReply(){pendingReply=null;
@@ -16269,7 +16294,7 @@ saveDraft();}
 var bar=document.getElementById("replybar"),
 label=document.getElementById("replytext");
 if(bar&&label){
-label.textContent=quoteLabel(pendingReply,presenceSynced);
+paintQuoteLabel(label, pendingReply);
 bar.hidden=false;}}
 /* Draft autosave DOM: composer text + pending quote persist
    per browser and restore on reload; attachments are counted
@@ -16319,7 +16344,7 @@ pendingReply=synced&&synced.quote?synced.quote:null;
 var bar=document.getElementById("replybar"),
 label=document.getElementById("replytext");
 if(bar&&label){
-label.textContent=quoteLabel(pendingReply,presenceSynced);
+paintQuoteLabel(label, pendingReply);
 bar.hidden=!pendingReply;}
 try{
 ["devon.web.draft.v1","devon.console.draft.v1"]
@@ -16368,13 +16393,13 @@ slashComposerWritten();
 if(draft.quote){pendingReply=draft.quote;
 var bar=document.getElementById("replybar"),
 label=document.getElementById("replytext");
-if(bar&&label){label.textContent=quoteLabel(pendingReply,presenceSynced);
+if(bar&&label){paintQuoteLabel(label, pendingReply);
 bar.hidden=false;}}
 var status=document.getElementById("draftstatus");
 if(status)status.textContent=draftNotice(draft);}
 function quoteBlock(e){var q=cleanQuote(e&&e.quote);if(!q)return null;
 var d=document.createElement("div");d.className="quote";
-d.textContent=quoteLabel(q,presenceSynced);return d;}
+paintQuoteLabel(d,q);return d;}
 function replyButton(e){if(!canReply(e))return null;
 var b=document.createElement("button");b.type="button";
 b.className="reply";b.textContent="Reply";
@@ -18023,7 +18048,7 @@ var seq=++lightboxState.seq;
 var img=document.getElementById("lightboximg");
 var status=document.getElementById("lightboxstatus");
 var dl=document.getElementById("lightboxdownload");
-document.getElementById("lightboxcaption").textContent=lightboxCaption(m);
+paintLightboxCaption(m);
 document.getElementById("lightboxcounter").textContent=
 (index+1)+" / "+list.length;
 document.getElementById("lightboxprev").disabled=list.length<2;
@@ -18081,7 +18106,7 @@ if(plan.action==="close"){
 lightboxState.list=[];lightboxState.index=-1;
 var img=document.getElementById("lightboximg");
 img.removeAttribute("src");img.alt="";
-document.getElementById("lightboxcaption").textContent="";
+paintLightboxCaption(null);
 document.getElementById("lightboxdownload")
 .removeAttribute("href");
 closeLightbox();return;}
@@ -18094,8 +18119,7 @@ document.getElementById("lightboxstatus").textContent=
 return;}
 lightboxState.index=plan.index;
 var m=list[plan.index];
-document.getElementById("lightboxcaption").textContent=
-lightboxCaption(m);
+paintLightboxCaption(m);
 document.getElementById("lightboximg").alt=lightboxCaption(m);
 document.getElementById("lightboxcounter").textContent=
 (plan.index+1)+" / "+list.length;
@@ -18231,7 +18255,9 @@ label.textContent=(m.caption?m.caption+"\\n":"")+
 function renderMedia(m,role,undelivered,entry,ts,originEntry){var d=document.createElement("div");
 d.className="row "+(role==="you"?"you":"devon")+(undelivered?" undelivered":"");
 if(entry){var q=quoteBlock(entry);if(q)d.appendChild(q);}
-var label=document.createElement("div");d.appendChild(label);
+var label=document.createElement("div");
+applyFramedDir(label,m&&m.caption,"Loading");
+d.appendChild(label);
 d.appendChild(stampNode(entry||{ts:ts,
 undelivered:!!undelivered}));
 if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);
