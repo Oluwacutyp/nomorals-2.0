@@ -457,7 +457,9 @@ _CONSOLE_PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Devon — Web Console</title>
-<script data-theme-boot>(function(){try{var c=localStorage.getItem("devon.theme.v1");if(c!=="light"&&c!=="dark")c="auto";var d=c==="dark"||(c==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.style.colorScheme=d?"dark":"light";var ts=localStorage.getItem("devon.textsize.v1");var sc={small:"0.9",default:"1",large:"1.15",xlarge:"1.3"};if(!sc[ts])ts="default";document.documentElement.dataset.textsize=ts;document.documentElement.style.setProperty("--text-scale",sc[ts]);}catch(e){document.documentElement.dataset.theme="dark";document.documentElement.dataset.textsize="default";}})();</script>
+<meta name="theme-color" content="#101418">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%236a45f5'/%3E%3Ctext x='32' y='44' font-family='sans-serif' font-size='36' font-weight='700' fill='white' text-anchor='middle'%3ED%3C/text%3E%3C/svg%3E">
+<script data-theme-boot>(function(){try{var c=localStorage.getItem("devon.theme.v1");if(c!=="light"&&c!=="dark")c="auto";var d=c==="dark"||(c==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.style.colorScheme=d?"dark":"light";var tc=document.querySelector('meta[name="theme-color"]');if(tc)tc.content=d?"#101418":"#f4f5f8";var ts=localStorage.getItem("devon.textsize.v1");var sc={small:"0.9",default:"1",large:"1.15",xlarge:"1.3"};if(!sc[ts])ts="default";document.documentElement.dataset.textsize=ts;document.documentElement.style.setProperty("--text-scale",sc[ts]);}catch(e){document.documentElement.dataset.theme="dark";document.documentElement.dataset.textsize="default";}})();</script>
 <style>
 :root{--text-scale:1;--bg:#101418;--panel:#1d2630;--panel2:#161e27;--text:#e8edf2;--muted:#9fb0c0;--line:#33404e;--accent:#6ea8fe;--accent-soft:rgba(110,168,254,.12);--you:#2456a6;--quote-text:#c7d5e4;--warn:#e0a458;--warn-soft:rgba(224,164,88,.12);--queued:#7aa7e0;--err:#e06c5c;--mark:#ffe08a;--mark-text:#101418;color-scheme:dark}
 :root[data-theme="light"]{--bg:#f4f5f8;--panel:#ffffff;--panel2:#eceef3;--text:#171a21;--muted:#4c5566;--line:#c3cad6;--accent:#1f5fd0;--accent-soft:rgba(31,95,208,.12);--you:#c9dcfb;--quote-text:#2c3a4d;--warn:#b97a1a;--warn-soft:rgba(185,122,26,.14);--queued:#2f6db3;--err:#c22f27;--mark:#ffe08a;--mark-text:#171a21;color-scheme:light}
@@ -3551,6 +3553,22 @@ function themeLabel(choice, systemDark) {
     return "Theme: Auto (" + themeResolve(c, systemDark) + ")";
   }
   return "Theme: " + (c === "light" ? "Light" : "Dark");
+}
+/* Browser chrome (mobile address bar / installed-app
+ * title bar) follows the resolved theme's page
+ * background, so a dark Devon never sits under a white
+ * bar or a light Devon under a black one. Each UI
+ * passes its own --bg pair; junk never reaches the
+ * meta tag. */
+function themeChromeColor(resolved, darkBg, lightBg) {
+  function hex(v) {
+    return typeof v === "string" &&
+      /^#[0-9a-fA-F]{6}$/.test(v) ? v : null;
+  }
+  if (resolved === "light") {
+    return hex(lightBg) || hex(darkBg) || "#f4f5f8";
+  }
+  return hex(darkBg) || hex(lightBg) || "#101418";
 }
 /* theme:end */
 /* shortcuts:start — pure keyboard-shortcut logic, node-tested
@@ -15362,6 +15380,10 @@ function applyTheme(choice){
 var resolved=themeResolve(choice,themeSystemDark());
 document.documentElement.dataset.theme=resolved;
 document.documentElement.style.colorScheme=resolved;
+var chrome=document.querySelector(
+'meta[name="theme-color"]');
+if(chrome)chrome.content=themeChromeColor(
+resolved,"#101418","#f4f5f8");
 var btn=document.getElementById("themebtn");
 if(btn){var label=themeLabel(choice,themeSystemDark());
 btn.textContent=label;

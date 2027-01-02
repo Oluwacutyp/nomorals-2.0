@@ -3283,6 +3283,22 @@ function themeLabel(choice, systemDark) {
   }
   return "Theme: " + (c === "light" ? "Light" : "Dark");
 }
+/* Browser chrome (mobile address bar / installed-app
+ * title bar) follows the resolved theme's page
+ * background, so a dark Devon never sits under a white
+ * bar or a light Devon under a black one. Each UI
+ * passes its own --bg pair; junk never reaches the
+ * meta tag. */
+function themeChromeColor(resolved, darkBg, lightBg) {
+  function hex(v) {
+    return typeof v === "string" &&
+      /^#[0-9a-fA-F]{6}$/.test(v) ? v : null;
+  }
+  if (resolved === "light") {
+    return hex(lightBg) || hex(darkBg) || "#f4f5f8";
+  }
+  return hex(darkBg) || hex(lightBg) || "#101418";
+}
 /* theme:end */
 /* shortcuts:start — pure keyboard-shortcut logic, node-tested
  * by extraction, identical in both UIs. Only the documented
@@ -25393,6 +25409,12 @@ function viewFocusPlan(savedKey, view, keys) {
     var resolved = themeResolve(choice, themeSystemDark());
     document.documentElement.dataset.theme = resolved;
     document.documentElement.style.colorScheme = resolved;
+    var chrome = document.querySelector(
+      'meta[name="theme-color"]');
+    if (chrome) {
+      chrome.content = themeChromeColor(
+        resolved, "#0f1115", "#f4f5f8");
+    }
     var btn = $("theme-btn");
     if (btn) {
       var label = themeLabel(choice, themeSystemDark());
