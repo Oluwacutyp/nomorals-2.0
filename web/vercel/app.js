@@ -2347,6 +2347,18 @@ function readAloudSpeechText(raw) {
         }).join("\n");
     }
   }
+  /* Maths speaks as it renders: park each span
+   * before escape masking can eat its \( \[ \]
+   * delimiters, so spoiler masking, reference
+   * resolution and the link scan all see one inert
+   * placeholder and a destination or title carrying
+   * maths is consumed without leaking. Code spans
+   * are already placeholdered, so maths in code
+   * stays literal code words. */
+  var speechMath = [];
+  if (typeof richMaskSpeechMath === "function") {
+    text = richMaskSpeechMath(text, speechMath);
+  }
   /* A hard line break is a pause, not a word:
    * "Line one\" then "Line two" speaks as two
    * lines, never "Line one\. Line two". Runs
@@ -2597,6 +2609,15 @@ function readAloudSpeechText(raw) {
     .replace(/~(?![~\s])([^\s~]{1,50}?)~(?![~])/g,
       "$1")
     .replace(/\*([^*]+)\*/g, "$1");
+  if (speechMath.length) {
+    text = text.replace(
+      /\uE00A([0-9]+)\uE00B/g,
+      function (whole, idx) {
+        var spoken = speechMath[Number(idx)];
+        return spoken === undefined ? whole
+          : " " + spoken + " ";
+      });
+  }
   text = text.replace(/\s+/g, " ")
     .replace(/\s+([,.!?;])/g, "$1")
     .replace(/([,.!?;:])+/g, "$1")
@@ -18091,6 +18112,9 @@ function codeItemLabel(item) {
  * the recursive render of its container.
  * Maths ($...$, $$...$$, \(...\), \[...\]) becomes readable
  * symbols, fractions and scripts; currency stays currency.
+ * Read-aloud speaks the same maths (scripts named:
+ * squared, cubed, sub, to the power), never the raw
+ * TeX or its delimiters, in every container.
  * A <details> section becomes a collapsible block with
  * its <summary> as the tappable heading; attributes
  * other than "open" are dropped, never carried over.
@@ -18696,6 +18720,76 @@ function richMathToken(tex) {
     text: parts.map(function (p) {
       return p.text;
     }).join("") };
+}
+/* Read-aloud maths: the spoken form of a TeX span is
+ * its rendered parts with scripts named, so x^2
+ * speaks "x squared" and a_{n+1} "a sub n+1", never
+ * the raw TeX. Masking parks each span the inline
+ * renderer would accept -- $$...$$, \(...\), \[...\]
+ * and guarded single-$...$ -- as a placeholder, so a
+ * spoiler, a link destination or title, and every
+ * later speech stage see one inert word and the
+ * spoken maths restores at the end. Currency fails
+ * the same guards as render and stays currency; an
+ * escaped dollar or bracket never opens maths; a
+ * span carrying an earlier placeholder (code, a
+ * footnote marker) stays literal whole. */
+function richSpeechMathText(tex) {
+  var out = "";
+  richMathToken(tex).parts.forEach(function (p) {
+    if (p.type === "sup") {
+      out += p.text === "2" ? " squared"
+        : p.text === "3" ? " cubed"
+        : " to the power " + p.text;
+    } else if (p.type === "sub") {
+      out += " sub " + p.text;
+    } else {
+      out += p.text;
+    }
+  });
+  return out.replace(/\s+/g, " ").trim();
+}
+function richMaskSpeechMath(s, store) {
+  var out = "", i = 0;
+  while (i < s.length) {
+    var rest = s.slice(i), m = null, tex = null;
+    var prev = i > 0 ? s.charAt(i - 1) : "";
+    if (prev !== "\\" && prev !== "\uE009" &&
+        (s.charAt(i) === "$" ||
+         (s.charAt(i) === "\\" &&
+          (s.charAt(i + 1) === "(" ||
+           s.charAt(i + 1) === "[")))) {
+      if ((m = rest.match(/^\$\$([^$]{1,1000}?)\$\$/)) ||
+          (m = rest.match(/^\\\(([\s\S]{1,1000}?)\\\)/)) ||
+          (m = rest.match(/^\\\[([\s\S]{1,1000}?)\\\]/))) {
+        if (m[1].trim() &&
+            m[1].indexOf("\n\n") === -1) tex = m[1];
+      } else if (s.charAt(i) === "$" &&
+          (i === 0 || !/[A-Za-z0-9$]/.test(prev)) &&
+          (m = rest.match(
+            /^\$([^$]{1,500}?)\$(?![0-9])/)) &&
+          /[A-Za-z\\]/.test(m[1]) &&
+          m[1].indexOf("\n\n") === -1 &&
+          !/\s/.test(m[1].charAt(0)) &&
+          !/\s/.test(m[1].charAt(m[1].length - 1))) {
+        tex = m[1];
+      }
+    }
+    if (tex !== null &&
+        !/[\uE000-\uE009]/.test(tex)) {
+      var spoken = richSpeechMathText(tex);
+      if (spoken) {
+        store.push(spoken);
+        out += "\uE00A" + (store.length - 1) +
+          "\uE00B";
+        i += m[0].length;
+        continue;
+      }
+    }
+    out += s.charAt(i);
+    i++;
+  }
+  return out;
 }
 /* A code span opens with a run of backticks and closes
  * only on a run of the same length, so the double-tick
