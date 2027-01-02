@@ -394,6 +394,89 @@ function appUpdatePlan(hadController, updateReady, dismissed) {
     "messages stay saved."};
 }
 /* app-update:end */
+/* storage-persist:start — pure storage-protection
+ * logic, node-tested by extraction, identical in both
+ * UIs. Devon keeps the draft, the offline outbox, saved
+ * and scheduled messages in this browser, but neither UI
+ * ever asked the browser to protect that storage, so
+ * under storage pressure the browser could silently
+ * evict it and queued messages would vanish without
+ * ever sending. Asking is not free - some browsers
+ * prompt - so only ask when the app is installed or
+ * something real is at risk, never when already
+ * protected, and not again for 30 days after an ask
+ * that did not grant protection. */
+function storagePersistPlan(supported, already,
+    installed, atRisk, lastAskedMs, nowMs) {
+  if (supported !== true || already === true) {
+    return {request: false};
+  }
+  if (installed !== true && atRisk !== true) {
+    return {request: false};
+  }
+  var now = (typeof nowMs === "number" &&
+    isFinite(nowMs) && nowMs > 0) ? nowMs : 0;
+  if (typeof lastAskedMs === "number" &&
+      isFinite(lastAskedMs) && lastAskedMs > 0 &&
+      (!now || now - lastAskedMs < 2592000000)) {
+    return {request: false};
+  }
+  return {request: true};
+}
+/* storage-persist:end */
+  var STORAGE_PERSIST_ASKED_KEY =
+    "devon.storage.persist.asked.v1";
+  var storagePersistBusy = false;
+  var storagePersistDone = false;
+  function devonStorageAtRisk() {
+    try {
+      return !!(localStorage.getItem(
+          "devon.web.draft.v1") ||
+        localStorage.getItem("devon.web.outbox.v1"));
+    } catch (e) { return false; }
+  }
+  function protectDevonStorage(atRisk) {
+    if (storagePersistBusy || storagePersistDone) return;
+    try {
+      var store = (typeof navigator !== "undefined" &&
+        navigator.storage) || null;
+      if (!store || !store.persist ||
+          !store.persisted) return;
+      var installed = !!(
+        (window.matchMedia &&
+         window.matchMedia(
+           "(display-mode: standalone)").matches) ||
+        window.navigator.standalone === true);
+      var lastAsked = 0;
+      try {
+        lastAsked = Number(localStorage.getItem(
+          STORAGE_PERSIST_ASKED_KEY)) || 0;
+      } catch (e) { lastAsked = 0; }
+      storagePersistBusy = true;
+      store.persisted().then(function (already) {
+        var plan = storagePersistPlan(true,
+          already === true, installed,
+          atRisk === true, lastAsked, Date.now());
+        if (!plan.request) {
+          if (installed || atRisk === true) {
+            storagePersistDone = true;
+          }
+          storagePersistBusy = false;
+          return;
+        }
+        storagePersistDone = true;
+        try {
+          localStorage.setItem(
+            STORAGE_PERSIST_ASKED_KEY,
+            String(Date.now()));
+        } catch (e) { /* ask anyway */ }
+        store.persist().catch(function () {});
+      }).catch(function () {
+        storagePersistBusy = false;
+      });
+    } catch (e) { storagePersistBusy = false; }
+  }
+  protectDevonStorage(devonStorageAtRisk());
   var appUpdateHadController = !!(
     typeof navigator !== "undefined" &&
     "serviceWorker" in navigator &&
@@ -17317,6 +17400,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
       if (draft) {
         localStorage.setItem(CHAT_DRAFT_KEY,
           JSON.stringify(draft));
+        protectDevonStorage(true);
         if (status) status.textContent = draftSavedNote(draft);
       } else {
         localStorage.removeItem(CHAT_DRAFT_KEY);
@@ -20863,6 +20947,7 @@ function pickRemoveConfirmText(item) {
     try {
       localStorage.setItem(CHAT_OUTBOX_KEY,
         JSON.stringify(outbox));
+      if (outbox.length) protectDevonStorage(true);
       return true;
     } catch (e) { return false; }
   }
