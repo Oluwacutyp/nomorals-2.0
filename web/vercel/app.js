@@ -476,7 +476,7 @@ function srAnnouncePlan(state, entries) {
   if (fresh.length === 1) {
     var words = typeof fresh[0].text === "string" ?
       fresh[0].text.replace(/\s+/g, " ").trim() : "";
-    text = words ? "Devon: " + words.slice(0, 140) :
+    text = words ? "Devon: " + words.slice(0, 140).replace(/[\uD800-\uDBFF]$/, "") :
       "Devon sent a message";
   } else if (fresh.length > 1) {
     text = fresh.length + " new messages from Devon";
@@ -978,7 +978,7 @@ function pollHealthPlan(streak, status, online) {
         typeof deviceLabelFor === "function")
       ? deviceLabelFor(q.device, presenceRaw) : "";
     var text = q.text.length > 140
-      ? q.text.slice(0, 140) + "…" : q.text;
+      ? q.text.slice(0, 140).replace(/[\uD800-\uDBFF]$/, "") + "…" : q.text;
     return "Replying to " + who +
       (deviceName
         ? " (sent on " + deviceName + ")" : "") +
@@ -1466,9 +1466,9 @@ function cleanSlashCommands(raw) {
     out.push({
       name: name,
       description: typeof item.description === "string"
-        ? item.description.slice(0, 160) : "",
+        ? item.description.slice(0, 160).replace(/[\uD800-\uDBFF]$/, "") : "",
       usage: typeof item.usage === "string"
-        ? item.usage.slice(0, 140) : "",
+        ? item.usage.slice(0, 140).replace(/[\uD800-\uDBFF]$/, "") : "",
       needs_args: item.needs_args === true
     });
   }
@@ -1944,7 +1944,7 @@ function copyAttachments(entry) {
       .indexOf(m.kind) >= 0 ? m.kind : "document";
     var cap = String(m.caption || "");
     var item = { kind: kind,
-      name: String(m.name || "file").slice(0, 200),
+      name: String(m.name || "file").slice(0, 200).replace(/[\uD800-\uDBFF]$/, ""),
       caption: cap.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, "") };
     if (cap.length > 2000 ||
         (cap.length === 2000 &&
@@ -2576,7 +2576,7 @@ function scheduledCleanList(raw) {
 }
 function scheduledLabel(item, nowMs, presenceRaw) {
   var words = String(item.text || "").replace(/\s+/g, " ");
-  if (words.length > 80) words = words.slice(0, 80) + "...";
+  if (words.length > 80) words = words.slice(0, 80).replace(/[\uD800-\uDBFF]$/, "") + "...";
   var deviceName = (typeof deviceLabelFor ===
       "function")
     ? deviceLabelFor(item.device, presenceRaw) : "";
@@ -9280,7 +9280,7 @@ function cleanPin(raw) {
   if (device) out.device = device;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
-    out.attachment_name = raw.attachment_name.slice(0, 200);
+    out.attachment_name = raw.attachment_name.slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
   }
   if (["image", "audio", "video", "document", "voice",
       "file"].indexOf(raw.attachment_kind) >= 0) {
@@ -9345,7 +9345,7 @@ function pinLabel(pin, presenceRaw) {
   }
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.length > 140
-    ? p.text.slice(0, 140) + "…" : p.text;
+    ? p.text.slice(0, 140).replace(/[\uD800-\uDBFF]$/, "") + "…" : p.text;
   var media = "";
   if (p.attachment_kind || p.attachment_name) {
     media = "[" + (p.attachment_kind
@@ -9548,7 +9548,7 @@ function cleanSavedItem(raw) {
   if (device) out.device = device;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
-    out.attachment_name = raw.attachment_name.slice(0, 200);
+    out.attachment_name = raw.attachment_name.slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
   }
   if (["image", "audio", "video", "document", "voice",
       "file"].indexOf(raw.attachment_kind) >= 0) {
@@ -9615,7 +9615,7 @@ function savedLabel(item, presenceRaw) {
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.split(String.fromCharCode(10))
     .join(" ");
-  if (text.length > 140) text = text.slice(0, 140) + "…";
+  if (text.length > 140) text = text.slice(0, 140).replace(/[\uD800-\uDBFF]$/, "") + "…";
   var media = "";
   if (p.attachment_kind || p.attachment_name) {
     media = "[" + (p.attachment_kind
@@ -9827,7 +9827,7 @@ function cleanReminderItem(raw) {
   if (raw.edited === true) base.edited = true;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
-    base.attachment_name = raw.attachment_name.slice(0, 200);
+    base.attachment_name = raw.attachment_name.slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
   }
   if (["image", "audio", "video", "document", "voice",
       "file"].indexOf(raw.attachment_kind) >= 0) {
@@ -9901,7 +9901,7 @@ function reminderLabel(item, nowMs, presenceRaw) {
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.split(String.fromCharCode(10))
     .join(" ");
-  if (text.length > 120) text = text.slice(0, 120) + "…";
+  if (text.length > 120) text = text.slice(0, 120).replace(/[\uD800-\uDBFF]$/, "") + "…";
   var media = "";
   if (p.attachment_kind || p.attachment_name) {
     media = "[" + (p.attachment_kind
@@ -10108,7 +10108,7 @@ function remindChooserTarget(entry) {
   var role = entry.role === "devon" ? "devon" : "user";
   var target = { id: entry.id, role: role,
     text: typeof entry.text === "string"
-      ? entry.text.slice(0, 1000) : "" };
+      ? entry.text.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, "") : "" };
   if (typeof entry.seq === "number" && entry.seq > 0 &&
       isFinite(entry.seq) &&
       entry.seq <= 9007199254740991)
@@ -10159,7 +10159,7 @@ function remindChooserLabel(target) {
   var text = (typeof target.text === "string"
     ? target.text : "")
     .split(String.fromCharCode(10)).join(" ").trim();
-  if (text.length > 120) text = text.slice(0, 120) + "…";
+  if (text.length > 120) text = text.slice(0, 120).replace(/[\uD800-\uDBFF]$/, "") + "…";
   if (!text) text = "(no text)";
   return "Remind me about this message: " + who + ": " +
     text + (target.edited ? " (edited)" : "");
@@ -10665,7 +10665,7 @@ function threadSnapshot(entry, relation, depth,
     ? entry.attachments : [];
   if (atts.length && atts[0] &&
       typeof atts[0].name === "string" && atts[0].name) {
-    item.attachment_name = atts[0].name.slice(0, 200);
+    item.attachment_name = atts[0].name.slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
   }
   return item;
 }
@@ -10811,7 +10811,7 @@ function threadLabel(item) {
   var who = item.role === "devon" ? "Devon" : "you";
   var text = (typeof item.text === "string" ? item.text : "")
     .split(String.fromCharCode(10)).join(" ");
-  if (text.length > 140) text = text.slice(0, 140) + "…";
+  if (text.length > 140) text = text.slice(0, 140).replace(/[\uD800-\uDBFF]$/, "") + "…";
   if (!text && item.attachment_name) {
     text = "[" + item.attachment_name + "]";
   }
@@ -10870,12 +10870,12 @@ function threadPreview(entry) {
     } else if (first) {
       var kind = ["image", "audio", "video", "document"]
         .indexOf(first.kind) >= 0 ? first.kind : "file";
-      var name = String(first.name || "file").slice(0, 80);
+      var name = String(first.name || "file").slice(0, 80).replace(/[\uD800-\uDBFF]$/, "");
       text = "[" + kind + ": " + name + "]";
     }
   }
   var flat = text.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, "").replace(/\s+/g, " ").trim();
-  return flat.length > 140 ? flat.slice(0, 140) + "…" : flat;
+  return flat.length > 140 ? flat.slice(0, 140).replace(/[\uD800-\uDBFF]$/, "") + "…" : flat;
 }
 function threadWhen(entry, tz) {
   var p = stampParts(entry.ts, tz);
@@ -11173,12 +11173,12 @@ function reactionPreview(entry) {
     } else if (first) {
       var kind = ["image", "audio", "video", "document"]
         .indexOf(first.kind) >= 0 ? first.kind : "file";
-      var name = String(first.name || "file").slice(0, 80);
+      var name = String(first.name || "file").slice(0, 80).replace(/[\uD800-\uDBFF]$/, "");
       text = "[" + kind + ": " + name + "]";
     }
   }
   var flat = text.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, "").replace(/\s+/g, " ").trim();
-  return flat.length > 140 ? flat.slice(0, 140) + "…" : flat;
+  return flat.length > 140 ? flat.slice(0, 140).replace(/[\uD800-\uDBFF]$/, "") + "…" : flat;
 }
 function buildReactionsPanel(entries, reactions, floor,
     query, tz, presenceRaw) {
@@ -11316,8 +11316,8 @@ function cleanOutboxItem(raw) {
         return null;
       }
       atts.push({
-        name: String(a.name || "file").slice(0, 200),
-        mime: String(a.mime || "").slice(0, 100),
+        name: String(a.name || "file").slice(0, 200).replace(/[\uD800-\uDBFF]$/, ""),
+        mime: String(a.mime || "").slice(0, 100).replace(/[\uD800-\uDBFF]$/, ""),
         data_b64: a.data_b64,
         voice: a.voice === true });
     }
@@ -11440,8 +11440,8 @@ function cleanSendingFiles(raw) {
       if (out.length >= 10) return;
       if (!m || typeof m !== "object") return;
       out.push({
-        name: String(m.name || "file").slice(0, 200),
-        mime: String(m.mime || "").slice(0, 100),
+        name: String(m.name || "file").slice(0, 200).replace(/[\uD800-\uDBFF]$/, ""),
+        mime: String(m.mime || "").slice(0, 100).replace(/[\uD800-\uDBFF]$/, ""),
         voice: m.voice === true });
     });
   return out;
@@ -11627,7 +11627,7 @@ function flushCancelSettlePlan(cancelled, outcome) {
 function outboxPanelPreview(item) {
   var label = String(item.label || item.payload.text || "")
     .replace(/\s+/g, " ").trim();
-  if (label.length > 140) label = label.slice(0, 139) + "…";
+  if (label.length > 140) label = label.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
   return label || "[attachment]";
 }
 function buildOutboxPanel(rawItems, query, busy,
@@ -11643,7 +11643,7 @@ function buildOutboxPanel(rawItems, query, busy,
   queue.forEach(function (item, idx) {
     var atts = (item.payload.attachments || []).map(
       function (a) {
-        return { name: String(a.name || "file").slice(0, 200),
+        return { name: String(a.name || "file").slice(0, 200).replace(/[\uD800-\uDBFF]$/, ""),
           voice: a.voice === true,
           kind: a.voice === true ? "voice"
             : String(a.mime || "").split("/")[0] || "file" };
@@ -11793,8 +11793,8 @@ function cleanSyncedOutboxItem(raw) {
       var a = raw.attachments[i];
       if (!a || typeof a !== "object") return null;
       atts.push({
-        name: String(a.name || "file").slice(0, 200),
-        mime: String(a.mime || "").slice(0, 100),
+        name: String(a.name || "file").slice(0, 200).replace(/[\uD800-\uDBFF]$/, ""),
+        mime: String(a.mime || "").slice(0, 100).replace(/[\uD800-\uDBFF]$/, ""),
         voice: a.voice === true });
     }
   }
@@ -11873,7 +11873,7 @@ function outboxMetadata(item, device) {
   var clean = cleanOutboxItem(item);
   if (!clean) return null;
   var meta = { client_id: clean.client_id,
-    preview: String(clean.label || "").slice(0, 500),
+    preview: String(clean.label || "").slice(0, 500).replace(/[\uD800-\uDBFF]$/, ""),
     attempts: clean.attempts,
     queued_ts: clean.queued_ts || 0,
     reply: !!clean.payload.reply_to };
@@ -12040,7 +12040,7 @@ function buildUndeliveredPanel(rawEntries, query,
         "function")
       ? cleanSendingFiles(entry.lost_files) : [];
     var names = atts.map(function (m) {
-      return String((m && m.name) || "file").slice(0, 200);
+      return String((m && m.name) || "file").slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
     }).concat(lostFiles.map(function (m) {
       return m.name;
     }));
@@ -12049,7 +12049,7 @@ function buildUndeliveredPanel(rawEntries, query,
     if (q && hay.indexOf(q) < 0) return;
     var preview = entry.text.replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139) + "…";
+      preview = preview.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
     }
     var resendable = !!entry.text.trim() &&
       !atts.length && !lostFiles.length &&
@@ -12087,7 +12087,7 @@ function buildUndeliveredPanel(rawEntries, query,
     if (q && hay.indexOf(q) < 0) return;
     var preview = item.text.replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139) + "…";
+      preview = preview.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
     }
     var resendable = !!item.text.trim() &&
       !(item.attachments || []).length &&
@@ -12168,8 +12168,8 @@ function cleanSyncedUndeliveredItem(raw) {
     for (var i = 0; i < raw.attachments.length; i++) {
       var a = raw.attachments[i];
       if (!a || typeof a !== "object") return null;
-      atts.push({ name: String(a.name || "file").slice(0, 200),
-        mime: String(a.mime || "").slice(0, 100),
+      atts.push({ name: String(a.name || "file").slice(0, 200).replace(/[\uD800-\uDBFF]$/, ""),
+        mime: String(a.mime || "").slice(0, 100).replace(/[\uD800-\uDBFF]$/, ""),
         voice: a.voice === true });
     }
   }
@@ -12264,8 +12264,8 @@ function undeliveredMetadata(entry, device) {
         if (desc.length >= 10) return;
         if (!m || typeof m !== "object") return;
         desc.push({
-          name: String(m.name || "file").slice(0, 200),
-          mime: String(m.mime || "").slice(0, 100),
+          name: String(m.name || "file").slice(0, 200).replace(/[\uD800-\uDBFF]$/, ""),
+          mime: String(m.mime || "").slice(0, 100).replace(/[\uD800-\uDBFF]$/, ""),
           voice: m.voice === true });
       });
   }
@@ -12424,13 +12424,13 @@ function buildEditedPanel(rawEntries, query, filter,
       : (kind === "edited" && entry.media
         ? [entry.media] : []);
     var names = atts.map(function (m) {
-      return String((m && m.name) || "file").slice(0, 200);
+      return String((m && m.name) || "file").slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
     });
     var preview = kind === "deleted"
       ? "This message was deleted."
       : entry.text.replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139) + "…";
+      preview = preview.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
     }
     var deviceName =
         (typeof deviceLabelFor === "function")
@@ -12539,12 +12539,12 @@ function quotedPanelRow(entries, entry, idx, presenceRaw) {
     ? entry.attachments
     : (entry.media ? [entry.media] : []);
   var names = atts.map(function (m) {
-    return String((m && m.name) || "file").slice(0, 200);
+    return String((m && m.name) || "file").slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
   });
   var preview = String(entry.text || "")
     .replace(/\s+/g, " ").trim();
   if (preview.length > 140) {
-    preview = preview.slice(0, 139) + "…";
+    preview = preview.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
   }
   var quotePreview, quoteSender = "";
   if (quote.deleted === true) {
@@ -12558,7 +12558,7 @@ function quotedPanelRow(entries, entry, idx, presenceRaw) {
     quotePreview = quote.text.replace(/\s+/g, " ")
       .trim();
     if (quotePreview.length > 140) {
-      quotePreview = quotePreview.slice(0, 139) + "…";
+      quotePreview = quotePreview.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
     }
     if (quote.edited === true) {
       quotePreview += " (edited)";
@@ -12695,7 +12695,7 @@ function buildVoicePanel(rawEntries, floor, query,
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139) + "…";
+      preview = preview.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
     }
     list.forEach(function (d) {
       if (d.kind !== "audio" || seen[d.id]) return;
@@ -12907,7 +12907,7 @@ function buildDocumentsPanel(rawEntries, floor, query,
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139) + "…";
+      preview = preview.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
     }
     list.forEach(function (d) {
       if (d.kind !== "document" || seen[d.id]) return;
@@ -13038,7 +13038,7 @@ function buildImagesPanel(rawEntries, floor, query,
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139) + "…";
+      preview = preview.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
     }
     list.forEach(function (d) {
       if (d.kind !== "image" || seen[d.id]) return;
@@ -13169,7 +13169,7 @@ function buildVideoPanel(rawEntries, floor, query,
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139) + "…";
+      preview = preview.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
     }
     list.forEach(function (d) {
       if (d.kind !== "video" || seen[d.id]) return;
@@ -13340,7 +13340,7 @@ function buildAttachmentsOverview(rawEntries, floor,
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139) + "…";
+      preview = preview.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
     }
     var carried = 0;
     list.forEach(function (d) {
@@ -13566,7 +13566,7 @@ function buildActivityOverview(rawEntries, floor, tz,
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
-      preview = preview.slice(0, 139) + "…";
+      preview = preview.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
     }
     var deviceName = (role === "you" &&
         typeof deviceLabelFor === "function")
@@ -13712,7 +13712,7 @@ function pendingPreview(text) {
   var words = String(text || "")
     .replace(/\s+/g, " ").trim();
   if (words.length > 140) {
-    words = words.slice(0, 139) + "…";
+    words = words.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
   }
   return words;
 }
@@ -13723,7 +13723,7 @@ function buildPendingOverview(scheduled, reminders,
   var now = (typeof nowMs === "number" &&
     isFinite(nowMs)) ? nowMs : Date.now();
   var q = String(query || "").trim().toLowerCase()
-    .slice(0, 200);
+    .slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
   var kf = pendingKindFilter(kind);
   var list = Array.isArray(entries) ? entries : [];
   var retained = Object.create(null);
@@ -13983,7 +13983,7 @@ function marksPreview(text) {
   var words = String(text || "")
     .replace(/\s+/g, " ").trim();
   if (words.length > 140) {
-    words = words.slice(0, 139) + "…";
+    words = words.slice(0, 139).replace(/[\uD800-\uDBFF]$/, "") + "…";
   }
   return words;
 }
@@ -14012,7 +14012,7 @@ function buildMarksOverview(entries, saved, pins,
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase()
-    .slice(0, 200);
+    .slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
   var kf = marksKindFilter(kind);
   var list = Array.isArray(entries) ? entries : [];
   var retained = Object.create(null);
@@ -14233,7 +14233,7 @@ function buildConversationOverview(entries, floor,
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase()
-    .slice(0, 200);
+    .slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
   var kf = conversationKindFilter(kind);
   var list = Array.isArray(entries) ? entries : [];
   var rows = [];
@@ -14411,7 +14411,7 @@ function buildContentOverview(entries, floor,
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase()
-    .slice(0, 200);
+    .slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
   var kf = contentKindFilter(kind);
   var delivered = (Array.isArray(entries)
     ? entries : []).filter(function (e) {
@@ -14444,7 +14444,7 @@ function buildContentOverview(entries, floor,
         deviceName: item.deviceName || "",
         preview: codeItemLabel(item),
         search: item.lang + " " +
-          String(item.code || "").slice(0, 2000) +
+          String(item.code || "").slice(0, 2000).replace(/[\uD800-\uDBFF]$/, "") +
           " " + (item.deviceName || "") });
     });
   var gallery = buildMediaGallery(delivered, fl,
@@ -14643,7 +14643,7 @@ function buildHomeOverview(parts, query, scope) {
   var p = (parts && typeof parts === "object")
     ? parts : {};
   var q = String(query || "").trim().toLowerCase()
-    .slice(0, 200);
+    .slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
   var sf = homeScopeFilter(scope);
   var pending = p.pending || {};
   var pc = pending.counts || {};
@@ -14659,7 +14659,7 @@ function buildHomeOverview(parts, query, scope) {
     ["scheduled", "reminder"].indexOf(
       pending.next.kind) >= 0 ? pending.next.kind : "";
   var nextWhen = nextKind
-    ? String(pending.next.when || "").slice(0, 80)
+    ? String(pending.next.when || "").slice(0, 80).replace(/[\uD800-\uDBFF]$/, "")
       .split("").filter(function (ch) {
         var code = ch.charCodeAt(0);
         return code >= 32 && code !== 127;
@@ -14917,9 +14917,9 @@ function exportAttachment(raw) {
     .indexOf(raw.kind) >= 0 ? raw.kind : "document";
   var cap = String(raw.caption || "");
   var out = { id: raw.id, kind: kind,
-    name: String(raw.name || "file").slice(0, 200),
+    name: String(raw.name || "file").slice(0, 200).replace(/[\uD800-\uDBFF]$/, ""),
     caption: cap.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, ""),
-    mime: String(raw.mime || "").slice(0, 100) };
+    mime: String(raw.mime || "").slice(0, 100).replace(/[\uD800-\uDBFF]$/, "") };
   /* A cut caption is named, never presented whole; a
    * claimed flag under the cap strips, exact cap with
    * the flag (persisted cut) keeps it. */
@@ -15141,7 +15141,7 @@ function buildTranscriptExport(entries, pins, reactions, floor,
 }
 function exportInline(raw) {
   return String(raw === undefined || raw === null ? "" : raw)
-    .replace(/[\r\n`]+/g, " ").slice(0, 200);
+    .replace(/[\r\n`]+/g, " ").slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
 }
 function transcriptExportMarkdown(exp) {
   var lines = ["# Devon transcript export", ""];
@@ -15537,7 +15537,7 @@ function importPreviewLabel(entry) {
   if (sentOn) marks.push("sent on " + sentOn);
   if (marks.length) head += " (" + marks.join(", ") + ")";
   if (entry.deleted) return head + ": (deleted message)";
-  var body = String(entry.text || "").slice(0, 500);
+  var body = String(entry.text || "").slice(0, 500).replace(/[\uD800-\uDBFF]$/, "");
   var names = (entry.attachments || []).map(function (a) {
     return "[" + a.kind + ": " + a.name + "]";
   }).join(" ");
@@ -15853,7 +15853,7 @@ function extractEntryLinks(text) {
     seen[safe] = true;
     var words = decodeRichEntities(label || "")
       .replace(/\s+/g, " ")
-      .trim().slice(0, 200);
+      .trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
     out.push({ href: safe, label: words || safe });
   }
   /* A linked image lists its destination under the alt
@@ -16786,7 +16786,7 @@ function richTexParts(tex) {
   return parts.length ? parts : [{ type: "text", text: "" }];
 }
 function richMathToken(tex) {
-  var clean = String(tex || "").trim().slice(0, 1000);
+  var clean = String(tex || "").trim().slice(0, 1000).replace(/[\uD800-\uDBFF]$/, "");
   var parts = richTexParts(clean);
   return { type: "math", tex: clean, parts: parts,
     text: parts.map(function (p) {
@@ -16910,10 +16910,10 @@ function richInlineTokens(text, allowLinks) {
         var linkedTok = { type: "linked-image",
           href: linkedHref, src: linkedSrc,
           alt: decodeRichEntities(m[1])
-            .trim().slice(0, 200) };
+            .trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "") };
         var linkedTitle = decodeRichEntities(
           m[6] || m[7] || m[8] || "")
-          .trim().slice(0, 200);
+          .trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
         if (linkedTitle) linkedTok.title = linkedTitle;
         out.push(linkedTok);
         i += m[0].length; continue;
@@ -16927,7 +16927,7 @@ function richInlineTokens(text, allowLinks) {
         flush();
         out.push({ type: "image", href: imgHref,
           alt: decodeRichEntities(m[1])
-            .trim().slice(0, 200) });
+            .trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "") });
         i += m[0].length; continue;
       }
     }
@@ -16942,7 +16942,7 @@ function richInlineTokens(text, allowLinks) {
           children: richInlineTokens(m[1], false) };
         var linkTitle = decodeRichEntities(
           m[4] || m[5] || m[6] || "")
-          .trim().slice(0, 200);
+          .trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
         if (linkTitle) linkTok.title = linkTitle;
         out.push(linkTok);
         i += m[0].length; continue;
@@ -17162,7 +17162,7 @@ function resolveRichRefs(text) {
     var key = norm(m[1]);
     if (!key || defs[key]) continue;
     defs[key] = { href: href,
-      title: (m[4] || m[5] || m[6] || "").trim().slice(0, 200) };
+      title: (m[4] || m[5] || m[6] || "").trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "") };
     defLine[i] = key;
   }
   if (!Object.keys(defs).length) return s;
@@ -17391,7 +17391,7 @@ function parseDetailsAt(lines, idx) {
   if (sm && !whole.slice(0, sm.index).trim() &&
       !/^\s{0,3}`{3,}/m.test(whole.slice(0, sm.index))) {
     summary = sm[1].replace(/<[^>]*>/g, "")
-      .replace(/\s+/g, " ").trim().slice(0, 300) ||
+      .replace(/\s+/g, " ").trim().slice(0, 300).replace(/[\uD800-\uDBFF]$/, "") ||
       "Details";
     whole = whole.slice(sm.index + sm[0].length);
   }
@@ -18155,7 +18155,7 @@ function appendRichBlocks(parent, text, prefix, codeClass,
     adopted: false };
   function readAloudKey(entry, plan) {
     return (entry && entry.id ? String(entry.id) : "") +
-      "|" + (plan ? plan.text.slice(0, 200) : "");
+      "|" + (plan ? plan.text.slice(0, 200).replace(/[\uD800-\uDBFF]$/, "") : "");
   }
   function resetListenButton(btn) {
     if (!btn) return;
@@ -21454,9 +21454,9 @@ function modalReturnPlan(hasOpener, focusWhere) {
       var kind = ["image", "audio", "video", "document"]
         .indexOf(m.kind) >= 0 ? m.kind : "document";
       var d = { id: m.id, kind: kind,
-        name: String(m.name || "file").slice(0, 200),
-        caption: String(m.caption || "").slice(0, 2000),
-        mime: String(m.mime || "").slice(0, 100) };
+        name: String(m.name || "file").slice(0, 200).replace(/[\uD800-\uDBFF]$/, ""),
+        caption: String(m.caption || "").slice(0, 2000).replace(/[\uD800-\uDBFF]$/, ""),
+        mime: String(m.mime || "").slice(0, 100).replace(/[\uD800-\uDBFF]$/, "") };
       if (m.voice === true && kind === "audio") d.voice = true;
       return d;
     };
@@ -21829,11 +21829,11 @@ function mediaNodeLabel(m,entry,presenceRaw){
       typeof entry.text==="string"){
     var text=entry.text;
     var label="["+kind.toLowerCase()+": "+
-      String(m.name||"file").slice(0,200)+"]";
+      String(m.name||"file").slice(0,200).replace(/[\uD800-\uDBFF]$/, "")+"]";
     if(text===label)text="";
     caption=text;cut=text.length>2000;}
   var base=caption.slice(0,2000).replace(/[\uD800-\uDBFF]$/, "")||
-    String(m.name||"").slice(0,200)||kind;
+    String(m.name||"").slice(0,200).replace(/[\uD800-\uDBFF]$/, "")||kind;
   if(cut&&caption)base+=" (first 2000 characters kept)";
   var origin=mediaOriginLabel(entry,presenceRaw);
   return origin?base+" \u00b7 "+origin:base;}
@@ -21863,13 +21863,13 @@ function lightboxImages(entries,presenceRaw){
           typeof e.text==="string"){
         var text=e.text;
         var label="[image: "+
-          String(m.name||"image").slice(0,200)+"]";
+          String(m.name||"image").slice(0,200).replace(/[\uD800-\uDBFF]$/, "")+"]";
         if(text===label)text="";
         caption=text;cut=text.length>2000;}
       var item={id:id,kind:"image",
-        name:String(m.name||"image").slice(0,200),
+        name:String(m.name||"image").slice(0,200).replace(/[\uD800-\uDBFF]$/, ""),
         caption:caption.slice(0,2000).replace(/[\uD800-\uDBFF]$/, ""),
-        mime:String(m.mime||"").slice(0,100),
+        mime:String(m.mime||"").slice(0,100).replace(/[\uD800-\uDBFF]$/, ""),
         role:role,deviceName:deviceName};
       if(cut&&caption)item.caption_truncated=true;
       out.push(item);});});
@@ -21898,7 +21898,7 @@ function lightboxCaption(m){
 function lightboxDownloadName(m){
   var name=String((m&&m.name)||"image")
     .replace(/[\\/\u0000-\u001f\u007f]+/g,"-")
-    .replace(/^\.+$/,"image").slice(0,200);
+    .replace(/^\.+$/,"image").slice(0,200).replace(/[\uD800-\uDBFF]$/, "");
   return name||"image";}
 function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
   var items=Array.isArray(list)?list:[];
