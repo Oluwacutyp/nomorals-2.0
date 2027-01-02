@@ -143,8 +143,7 @@ console.log(JSON.stringify(out));
         # passes: link label, code words, and a
         # spoiler inside a note stays hidden; a
         # marker inside a spoiler takes the hidden
-        # words with it while the visible note
-        # still speaks.
+        # words and its note with it.
         self.assertEqual(
             o["footLink"]["speech"],
             "Text (footnote 1). Footnote 1: see docs")
@@ -160,7 +159,9 @@ console.log(JSON.stringify(out));
                       o["footInSpoiler"]["speech"])
         self.assertNotIn("secret",
                          o["footInSpoiler"]["speech"])
-        self.assertIn("Footnote 1: the note",
+        self.assertNotIn("the note",
+                         o["footInSpoiler"]["speech"])
+        self.assertIn("Footnote 1: Spoiler hidden.",
                       o["footInSpoiler"]["speech"])
 
         # Unused, undefined, code-span and escaped

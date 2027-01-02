@@ -2299,11 +2299,19 @@ function readAloudSpeechText(raw) {
     var speechFn = extractRichFootnotes(text);
     if (speechFn.notes.length) {
       text = speechFn.text.replace(
-        /\\uE000([0-9]+)\\uE001/g, " (footnote $1)");
+        /\\uE000([0-9]+)\\uE001/g,
+        function (whole, num, offset, wholeText) {
+          /* A marker first inside a spoiler must not
+           * gain a leading space: that would break
+           * the spoiler open and speak its words. */
+          return (wholeText.charAt(offset - 1) === "|"
+            ? "(footnote " : " (footnote ") + num + ")";
+        });
       text += "\\n" + speechFn.notes.map(
         function (note) {
           return "Footnote " + note.num + ": " +
-            note.text;
+            (note.hidden ? "Spoiler hidden."
+              : note.text);
         }).join("\\n");
     }
   }
@@ -16833,6 +16841,31 @@ function extractEntryLinks(text) {
       /\\uE006([^\\uE007]{1,50})\\uE007[^\\uE008]{0,200}\\uE008/g,
       "$1");
   }
+  /* A footnote referenced only from inside a
+   * spoiler keeps its note hidden too: links in
+   * that note never list, while a visible note's
+   * links list as before.  Hidden is judged on
+   * the raw words, before code masking above can
+   * break a spoiler that opens with a code span. */
+  if (typeof extractRichFootnotes === "function" &&
+      s.indexOf("[^") !== -1) {
+    var panelRaw = extractRichFootnotes(
+      String(text === undefined || text === null
+        ? "" : text));
+    var panelHidden = Object.create(null);
+    panelRaw.notes.forEach(function (note) {
+      if (note.hidden) panelHidden[note.num] = true;
+    });
+    if (Object.keys(panelHidden).length) {
+      var panelFn = extractRichFootnotes(s);
+      s = panelFn.text + "\\n" + panelFn.notes
+        .filter(function (note) {
+          return !panelHidden[note.num];
+        })
+        .map(function (note) { return note.text; })
+        .join("\\n");
+    }
+  }
   /* Nothing inside a spoiler lists: the panel must
    * not reveal a destination or label the reader
    * has not chosen to uncover. */
@@ -20685,6 +20718,90 @@ function extractRichFootnotes(text, keepMarkers) {
     }
   }
   if (!Object.keys(defs).length) return { text: s, notes: [] };
+  /* A marker inside a spoiler hides the marker, so
+   * a note referenced only from inside spoilers
+   * must stay hidden too -- otherwise the footnotes
+   * list, speech and the links panel reveal what
+   * the spoiler was hiding.  Spoiler spans are
+   * judged on the raw words with fence and
+   * definition lines blanked (a spoiler in code or
+   * in a note itself hides nothing outside it) and
+   * code spans and escapes skipped, exactly as the
+   * inline parser reads them. */
+  var fnSpans = [];
+  if (typeof richSpoilerAt === "function" &&
+      s.indexOf("||") !== -1) {
+    var probeChars = s.split(""), probeAt = 0;
+    for (i = 0; i < lines.length; i++) {
+      if (defKey[i] || fenceKey[i]) {
+        for (var pc = 0; pc < lines[i].length; pc++)
+          probeChars[probeAt + pc] = " ";
+      }
+      probeAt += lines[i].length + 1;
+    }
+    var probe = probeChars.join(""), pi = 0;
+    while (pi < probe.length) {
+      var pch = probe.charAt(pi);
+      if (pch === "\\\\" &&
+          "|`\\\\".indexOf(probe.charAt(pi + 1)) !== -1) {
+        pi += 2; continue;
+      }
+      if (pch === "`" &&
+          typeof richCodeSpanAt === "function") {
+        var pspan = richCodeSpanAt(probe, pi);
+        if (pspan) { pi += pspan.length; continue; }
+        while (probe.charAt(pi) === "`") pi++;
+        continue;
+      }
+      if (pch === "|" && probe.charAt(pi + 1) === "|") {
+        var psp = richSpoilerAt(probe, pi);
+        if (psp) {
+          fnSpans.push([pi, pi + psp.length]);
+          pi += psp.length; continue;
+        }
+      }
+      pi++;
+    }
+  }
+  var fnVisible = Object.create(null),
+      fnHidden = Object.create(null),
+      fnLineAt = [], fnAt = 0;
+  for (i = 0; i < lines.length; i++) {
+    fnLineAt.push(fnAt);
+    fnAt += lines[i].length + 1;
+  }
+  function recordUses(line, idx) {
+    if (!fnSpans.length) return;
+    var j = 0;
+    while (j < line.length) {
+      if (line.charAt(j) === "`" &&
+          typeof richCodeSpanAt === "function") {
+        var cspan = richCodeSpanAt(line, j);
+        if (cspan) { j += cspan.length; continue; }
+        while (line.charAt(j) === "`") j++;
+        continue;
+      }
+      var mm = line.charAt(j) === "["
+        ? line.slice(j).match(/^\\[\\^([^\\]\\s]{1,50})\\]/)
+        : null;
+      if (mm) {
+        var mkey = mm[1].toLowerCase();
+        if (defs[mkey] && line.charAt(j - 1) !== "\\\\") {
+          var at = fnLineAt[idx] + j, inside = false;
+          for (var q = 0; q < fnSpans.length; q++) {
+            if (at >= fnSpans[q][0] &&
+                at < fnSpans[q][1]) {
+              inside = true; break;
+            }
+          }
+          if (inside) fnHidden[mkey] = true;
+          else fnVisible[mkey] = true;
+        }
+        j += mm[0].length; continue;
+      }
+      j++;
+    }
+  }
   var order = [], nums = Object.create(null);
   function scan(line) {
     var spans = [];
@@ -20708,8 +20825,10 @@ function extractRichFootnotes(text, keepMarkers) {
       });
   }
   var scanned = lines.map(function (line, idx) {
-    return defKey[idx] ? null
-      : fenceKey[idx] ? line : scan(line);
+    if (defKey[idx]) return null;
+    if (fenceKey[idx]) return line;
+    recordUses(line, idx);
+    return scan(line);
   });
   var kept = [];
   for (i = 0; i < lines.length; i++) {
@@ -20718,7 +20837,10 @@ function extractRichFootnotes(text, keepMarkers) {
   }
   return { text: kept.join("\\n"),
     notes: order.map(function (key) {
-      return { num: nums[key], text: defs[key] };
+      var note = { num: nums[key], text: defs[key] };
+      if (fnHidden[key] && !fnVisible[key])
+        note.hidden = true;
+      return note;
     }) };
 }
 /* Collapsible <details> sections, the way models emit
@@ -21799,7 +21921,10 @@ function appendRichBlocks(parent, text, prefix, codeClass,
         li.value = item.num;
         li.tabIndex = -1;
         applyTextDir(li, item.text);
-        appendRichInline(li, parseRichInline(item.text),
+        appendRichInline(li, item.hidden
+          ? [{ type: "spoiler",
+              children: parseRichInline(item.text) }]
+          : parseRichInline(item.text),
           prefix, codeClass, fnCtx);
         var back = document.createElement("button");
         back.type = "button";
