@@ -16259,6 +16259,14 @@ function extractEntryLinks(text) {
     }
     add("https://" + www, www);
   }
+  if (typeof richBareDomainAt === "function") {
+    var domRe = /(^|[^A-Za-z0-9._%+\/@-])([A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,24}(?::[0-9]{1,5})?(?:[/?#][^\s<>"']*)?)/g;
+    while ((m = domRe.exec(masked)) !== null) {
+      var bd2 = richBareDomainAt(
+        masked, m.index + m[1].length);
+      if (bd2) add("https://" + bd2.text, bd2.text);
+    }
+  }
   var mailRe = /(^|[^A-Za-z0-9._%+\/:-])([A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,})/g;
   while ((m = mailRe.exec(masked)) !== null) {
     var mail = "mailto:" + m[2];
@@ -17892,6 +17900,88 @@ function richDiscordForms(text) {
   }
   return out;
 }
+/* Bare domains (example.com/docs, openai.com,
+ * sub.example.co.uk) link the way chat senders mean
+ * them, without the www. prefix. A known TLD links
+ * bare; a second-level country form (co.uk, com.ng)
+ * links bare; any real TLD links when a path, query,
+ * fragment or port follows. Filenames (file.txt,
+ * notes.md), versions, abbreviations and single-
+ * letter endings never link. */
+var RICH_BARE_TLDS = {};
+("com org net edu gov mil int io dev app ai co me tv cc " +
+ "biz info name pro xyz site online store tech blog news " +
+ "art live world today agency company network systems " +
+ "digital media group global solutions services cloud " +
+ "email chat social video games fun top club vip zone " +
+ "life love health finance money market trade exchange " +
+ "travel museum bar beer wine coffee pizza restaurant " +
+ "school university academy college institute foundation " +
+ "charity church ngo law legal attorney doctor dental " +
+ "clinic care fitness yoga beauty fashion style design " +
+ "photo gallery studio film movie music radio show " +
+ "press report review guide wiki forum community space " +
+ "page website web host hosting domain server software " +
+ "computer technology data security crypto bitcoin nft " +
+ "meta quest vr ar xr game play sport sports football " +
+ "soccer tennis golf racing auto cars bike travel tours " +
+ "hotel hotels flights tickets booking deals shop shops " +
+ "sale sales buy sell market store stores boutique luxury " +
+ "gold silver diamond jewelry watch watches shoes clothing " +
+ "ng uk us de fr jp au ca in za ke gh br mx es it nl se " +
+ "no fi dk pl ru cn kr sg hk nz ie ch at be pt gr tr ae " +
+ "sa eg ma tz ug rw sn ci cm zm zw ao mz et pk bd lk np " +
+ "id my ph th vn ar cl pe ve ua cz hu ro bg hr sk si lt " +
+ "lv ee is lu mt cy il qa kw om bh jo lb iq ir af kz uz " +
+ "ge am az by md rs ba mk al me xk bo py uy gt hn sv ni " +
+ "cr pa do cu jm tt bs bz gy sr ht pr vi gu mp as um fm " +
+ "mh pw ki nr sb to tv vu fj pg nc pf ws ck nu tk wf")
+ .split(" ").forEach(function (t) {
+   RICH_BARE_TLDS[t] = true;
+ });
+var RICH_FILE_EXTS = {};
+("txt md py js ts json html htm css png jpg jpeg gif svg " +
+ "webp pdf zip tar gz mp3 mp4 wav mov doc docx xls xlsx " +
+ "ppt pptx csv log sh exe dll so jar class rb go rs java " +
+ "c cpp h php xml yaml yml toml ini cfg")
+ .split(" ").forEach(function (t) {
+   RICH_FILE_EXTS[t] = true;
+ });
+function richBareDomainAt(s, i) {
+  var m = s.slice(i).match(
+    /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+(?::[0-9]{1,5})?(?:[/?#][^\s<>"']*)?/);
+  if (!m) return null;
+  var whole = m[0];
+  var host = whole.split(/[/?#:]/)[0].toLowerCase();
+  var labels = host.split(".");
+  var tld = labels[labels.length - 1];
+  if (!/^[a-z]{2,24}$/.test(tld) ||
+      RICH_FILE_EXTS[tld]) return null;
+  var hasTail = /[/?#]/.test(whole) ||
+    /:[0-9]/.test(whole);
+  var second = labels.length >= 3 &&
+    /^(co|com|org|net|ac|gov|edu)$/
+      .test(labels[labels.length - 2]) &&
+    tld.length === 2;
+  if (!RICH_BARE_TLDS[tld] && !second && !hasTail) {
+    return null;
+  }
+  var dom = whole;
+  while (dom && ".,;:!?".indexOf(dom[dom.length - 1]) !== -1 &&
+      !/&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);$/
+        .test(dom)) {
+    dom = dom.slice(0, -1);
+  }
+  while (dom && dom[dom.length - 1] === ")" &&
+      dom.split("(").length <= dom.split(")").length - 1) {
+    dom = dom.slice(0, -1);
+  }
+  while (dom && "]}\u201d".indexOf(dom[dom.length - 1]) !== -1) {
+    dom = dom.slice(0, -1);
+  }
+  if (dom.length < host.length) return null;
+  return { text: dom, length: dom.length };
+}
 function richInlineTokens(text, allowLinks) {
   var s = String(text === undefined || text === null ? "" : text);
   var out = [], buf = "";
@@ -18263,6 +18353,21 @@ function richInlineTokens(text, allowLinks) {
       out.push({ type: "link", href: "mailto:" + m[0],
         children: [{ type: "text", text: m[0] }] });
       i += m[0].length; continue;
+    }
+    if (allowLinks &&
+        (i === 0 || !/[A-Za-z0-9._%+\/@-]/.test(s[i - 1]))) {
+      var bd = richBareDomainAt(s, i);
+      if (bd) {
+        var bdHref = safeRichHref(
+          "https://" + decodeRichEntities(bd.text));
+        if (bdHref) {
+          flush();
+          out.push({ type: "link", href: bdHref,
+            children: [{ type: "text",
+              text: decodeRichEntities(bd.text) }] });
+          i += bd.length; continue;
+        }
+      }
     }
     /* ***both*** strong>em; em may wrap strong. */
     if ((m = rest.match(
