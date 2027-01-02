@@ -3098,7 +3098,12 @@ function jumpBehavior() {
  * frame around the user's words, so their
  * direction comes from the words first and only
  * falls back to the frame when the words carry
- * no strong character. */
+ * no strong character. Rich blocks (paragraph,
+ * heading, quote, list item, table cell) each
+ * take the direction of their own words, so a
+ * mixed-direction message renders every block on
+ * its own side instead of inheriting the body's
+ * single direction. */
 function textDirStrong(code) {
   if (code === 0x200F) return "rtl";
   if (code === 0x200E) return "ltr";
@@ -15040,6 +15045,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
         var li = document.createElement("li");
         li.className = prefix + "li" +
           (item.level ? " " + prefix + "li-" + item.level : "");
+        applyTextDir(li, item.text);
         appendRichInline(li, parseRichInline(item.text),
           prefix, codeClass);
         list.appendChild(li);
@@ -15055,6 +15061,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
         cells.forEach(function (cell, idx) {
           var td = document.createElement(tag);
           td.className = prefix + cls;
+          applyTextDir(td, cell);
           if (b.align[idx]) td.style.textAlign = b.align[idx];
           appendRichInline(td, parseRichInline(cell),
             prefix, codeClass);
@@ -15077,6 +15084,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
         : b.type === "quote" ? "blockquote" : "p";
       var node = document.createElement(tag);
       node.className = prefix + b.type;
+      applyTextDir(node, b.text);
       if (b.type === "quote") {
         appendRichBlocks(node, b.text, prefix, codeClass);
       } else {
