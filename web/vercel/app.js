@@ -2270,6 +2270,13 @@ function readAloudSpeechText(raw) {
         !/[\s|]$/.test(inner)
         ? " Spoiler hidden. " : whole;
     });
+  /* Emoji shortcodes speak as the emoji, not the
+   * mangled spaceless name; code spans are still
+   * placeholdered here and spoilers already masked,
+   * so neither leaks through the expansion. */
+  if (typeof richEmojiShortcodes === "function") {
+    text = richEmojiShortcodes(text);
+  }
   text = text.replace(/\uE002([0-9]+)\uE003/g,
     function (whole, idx) {
       var code = speechCode[Number(idx)];
@@ -2386,7 +2393,7 @@ function readAloudSpeechText(raw) {
       "$1")
     .replace(/\*([^*]+)\*/g, "$1");
   text = text.replace(/\s+/g, " ")
-    .replace(/\s+([,.!?;:])/g, "$1")
+    .replace(/\s+([,.!?;])/g, "$1")
     .replace(/([,.!?;:])+/g, "$1")
     .replace(/,\s*,/g, ",")
     .trim();
@@ -16990,6 +16997,10 @@ function codeItemLabel(item) {
  * same mark/sub/sup tokens as the HTML subset;
  * comparisons, ===, empty/unclosed forms and
  * spaced script forms stay literal.
+ * Emoji shortcodes (:rocket:, :+1:) render as the
+ * emoji; unknown names, clock times and code spans
+ * stay literal, flag_xx builds its flag and a
+ * skin-tone-N after an emoji applies its modifier.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 /* HTML entities a model emits when it copies from a web
@@ -17526,6 +17537,223 @@ function richLinkedImageAt(s, i) {
     href: dest.href, title: dest.title,
     length: close + 1 + dest.length - i };
 }
+/* Emoji shortcodes (:rocket:, :+1:, :white_check_mark:)
+ * render as the emoji itself, the way GitHub, Discord
+ * and Slack send them; the raw text is never mutated.
+ * Only known names expand, so clock times (12:30:45),
+ * ratios and unknown names stay literal, and code spans
+ * never reach this. flag_xx builds the regional
+ * indicator flag; a skin-tone-N shortcode right after
+ * an emoji applies its modifier and stands literal
+ * anywhere else. Speech and image alt/title words use
+ * the same expansion, so read-aloud speaks the emoji
+ * instead of mangling the name spaceless. */
+var RICH_EMOJI_SHORTCODES = {
+  "+1":"\ud83d\udc4d", "-1":"\ud83d\udc4e", "100":"\ud83d\udcaf",
+  "1234":"\ud83d\udd22", abc:"\ud83d\udd24", abcd:"\ud83d\udd21",
+  airplane:"\u2708\ufe0f", alarm_clock:"\u23f0", alien:"\ud83d\udc7d",
+  anchor:"\u2693", angry:"\ud83d\ude20", ant:"\ud83d\udc1c",
+  apple:"\ud83c\udf4e", arrow_down:"\u2b07\ufe0f",
+  arrow_left:"\u2b05\ufe0f", arrow_lower_left:"\u2199\ufe0f",
+  arrow_lower_right:"\u2198\ufe0f", arrow_right:"\u27a1\ufe0f",
+  arrow_up:"\u2b06\ufe0f", arrow_up_down:"\u2195\ufe0f",
+  arrow_upper_left:"\u2196\ufe0f", arrow_upper_right:"\u2197\ufe0f",
+  astonished:"\ud83d\ude32", au:"\ud83c\udde6\ud83c\uddfa",
+  back:"\ud83d\udd19", balloon:"\ud83c\udf88",
+  ballot_box_with_check:"\u2611\ufe0f", banana:"\ud83c\udf4c",
+  bangbang:"\u203c\ufe0f", bar_chart:"\ud83d\udcca", baseball:"\u26be",
+  basketball:"\ud83c\udfc0", battery:"\ud83d\udd0b",
+  bear:"\ud83d\udc3b", bee:"\ud83d\udc1d", beer:"\ud83c\udf7a",
+  beers:"\ud83c\udf7b", bike:"\ud83d\udeb2", bird:"\ud83d\udc26",
+  birthday:"\ud83c\udf82", black_heart:"\ud83d\udda4",
+  blue_heart:"\ud83d\udc99", blush:"\ud83d\ude0a", book:"\ud83d\udcd6",
+  books:"\ud83d\udcda", boom:"\ud83d\udca5", bowing_man:"\ud83d\ude47",
+  br:"\ud83c\udde7\ud83c\uddf7", brain:"\ud83e\udde0",
+  broken_heart:"\ud83d\udc94", brown_heart:"\ud83e\udd0e",
+  bug:"\ud83d\udc1b", bulb:"\ud83d\udca1", bus:"\ud83d\ude8c",
+  butterfly:"\ud83e\udd8b", ca:"\ud83c\udde8\ud83c\udde6",
+  cake:"\ud83c\udf70", calendar:"\ud83d\udcc5",
+  call_me_hand:"\ud83e\udd19", camera:"\ud83d\udcf7",
+  car:"\ud83d\ude97", cat:"\ud83d\udc31",
+  chart_with_downwards_trend:"\ud83d\udcc9",
+  chart_with_upwards_trend:"\ud83d\udcc8",
+  checkered_flag:"\ud83c\udfc1", cherries:"\ud83c\udf52",
+  chicken:"\ud83d\udc14", chocolate_bar:"\ud83c\udf6b",
+  clap:"\ud83d\udc4f", clock:"\ud83d\udd50", cloud:"\u2601\ufe0f",
+  clown_face:"\ud83e\udd21", cn:"\ud83c\udde8\ud83c\uddf3",
+  cocktail:"\ud83c\udf78", coffee:"\u2615", collision:"\ud83d\udca5",
+  computer:"\ud83d\udcbb", confetti_ball:"\ud83c\udf8a",
+  confounded:"\ud83d\ude16", confused:"\ud83d\ude15",
+  construction:"\ud83d\udea7", cookie:"\ud83c\udf6a",
+  cool:"\ud83c\udd92", copyright:"\u00a9\ufe0f", cow:"\ud83d\udc2e",
+  cowboy_hat_face:"\ud83e\udd20", credit_card:"\ud83d\udcb3",
+  crossed_fingers:"\ud83e\udd1e", crown:"\ud83d\udc51",
+  cry:"\ud83d\ude22", cupid:"\ud83d\udc98", dart:"\ud83c\udfaf",
+  dash:"\ud83d\udca8", date:"\ud83d\udcc5",
+  de:"\ud83c\udde9\ud83c\uddea", desktop_computer:"\ud83d\udda5\ufe0f",
+  disappointed:"\ud83d\ude1e", dizzy:"\ud83d\udcab",
+  dizzy_face:"\ud83d\ude35", dog:"\ud83d\udc36", dollar:"\ud83d\udcb5",
+  dolphin:"\ud83d\udc2c", earth_africa:"\ud83c\udf0d",
+  earth_americas:"\ud83c\udf0e", earth_asia:"\ud83c\udf0f",
+  electric_plug:"\ud83d\udd0c", email:"\u2709\ufe0f",
+  end:"\ud83d\udd1a", envelope:"\u2709\ufe0f",
+  es:"\ud83c\uddea\ud83c\uddf8", exclamation:"\u2757",
+  expressionless:"\ud83d\ude11", eye:"\ud83d\udc41\ufe0f",
+  eyes:"\ud83d\udc40", facepalm:"\ud83e\udd26",
+  facepunch:"\ud83d\udc4a", fire:"\ud83d\udd25", fish:"\ud83d\udc1f",
+  fist:"\u270a", flushed:"\ud83d\ude33", football:"\ud83c\udfc8",
+  fox_face:"\ud83e\udd8a", fr:"\ud83c\uddeb\ud83c\uddf7",
+  free:"\ud83c\udd93", fries:"\ud83c\udf5f", frog:"\ud83d\udc38",
+  full_moon:"\ud83c\udf15", game_die:"\ud83c\udfb2",
+  gb:"\ud83c\uddec\ud83c\udde7", gear:"\u2699\ufe0f",
+  gem:"\ud83d\udc8e", gh:"\ud83c\uddec\ud83c\udded",
+  ghost:"\ud83d\udc7b", gift:"\ud83c\udf81", gift_heart:"\ud83d\udc9d",
+  globe_with_meridians:"\ud83c\udf10", golf:"\u26f3",
+  grapes:"\ud83c\udf47", green_heart:"\ud83d\udc9a",
+  grey_exclamation:"\u2755", grey_question:"\u2754",
+  grimacing:"\ud83d\ude2c", grin:"\ud83d\ude01",
+  grinning:"\ud83d\ude00", guitar:"\ud83c\udfb8",
+  hamburger:"\ud83c\udf54", hammer:"\ud83d\udd28",
+  hammer_and_wrench:"\ud83d\udee0\ufe0f", hamster:"\ud83d\udc39",
+  handshake:"\ud83e\udd1d", hankey:"\ud83d\udca9",
+  headphones:"\ud83c\udfa7", hear_no_evil:"\ud83d\ude49",
+  heart:"\u2764\ufe0f", heart_decoration:"\ud83d\udc9f",
+  heart_eyes:"\ud83d\ude0d", heartbeat:"\ud83d\udc93",
+  heartpulse:"\ud83d\udc97", heavy_check_mark:"\u2714\ufe0f",
+  heavy_exclamation_mark:"\u2757", honeybee:"\ud83d\udc1d",
+  horse:"\ud83d\udc34", hourglass:"\u231b", hugs:"\ud83e\udd17",
+  in:"\ud83c\uddee\ud83c\uddf3", inbox_tray:"\ud83d\udce5",
+  information_source:"\u2139\ufe0f", innocent:"\ud83d\ude07",
+  interrobang:"\u2049\ufe0f", iphone:"\ud83d\udcf1",
+  it:"\ud83c\uddee\ud83c\uddf9", joy:"\ud83d\ude02",
+  jp:"\ud83c\uddef\ud83c\uddf5", ke:"\ud83c\uddf0\ud83c\uddea",
+  key:"\ud83d\udd11", keyboard:"\u2328\ufe0f", kissing:"\ud83d\ude17",
+  kissing_heart:"\ud83d\ude18", koala:"\ud83d\udc28",
+  kr:"\ud83c\uddf0\ud83c\uddf7", laughing:"\ud83d\ude06",
+  left_right_arrow:"\u2194\ufe0f", link:"\ud83d\udd17",
+  lion:"\ud83e\udd81", lock:"\ud83d\udd12",
+  love_you_gesture:"\ud83e\udd1f", lying_face:"\ud83e\udd25",
+  mag:"\ud83d\udd0d", mag_right:"\ud83d\udd0e", mailbox:"\ud83d\udceb",
+  mask:"\ud83d\ude37", medal:"\ud83c\udfc5", memo:"\ud83d\udcdd",
+  metal:"\ud83e\udd18", microphone:"\ud83c\udfa4",
+  middle_finger:"\ud83d\udd95", money_mouth_face:"\ud83e\udd11",
+  moneybag:"\ud83d\udcb0", monkey:"\ud83d\udc35", moon:"\ud83c\udf19",
+  mouse:"\ud83d\udc2d", muscle:"\ud83d\udcaa",
+  musical_note:"\ud83c\udfb5", nail_care:"\ud83d\udc85",
+  negative_squared_cross_mark:"\u274e", nerd_face:"\ud83e\udd13",
+  neutral_face:"\ud83d\ude10", new:"\ud83c\udd95",
+  new_moon:"\ud83c\udf11", ng:"\ud83c\uddf3\ud83c\uddec",
+  no_entry:"\u26d4", no_entry_sign:"\ud83d\udeab",
+  no_mouth:"\ud83d\ude36", notes:"\ud83c\udfb6",
+  nut_and_bolt:"\ud83d\udd29", o:"\u2b55", ocean:"\ud83c\udf0a",
+  ok:"\ud83c\udd97", ok_hand:"\ud83d\udc4c", on:"\ud83d\udd1b",
+  open_hands:"\ud83d\udc50", orange_heart:"\ud83e\udde1",
+  outbox_tray:"\ud83d\udce4", owl:"\ud83e\udd89",
+  package:"\ud83d\udce6", palms_up_together:"\ud83e\udd32",
+  panda_face:"\ud83d\udc3c", paperclip:"\ud83d\udcce",
+  peach:"\ud83c\udf51", pencil:"\u270f\ufe0f", pencil2:"\u270f\ufe0f",
+  penguin:"\ud83d\udc27", pensive:"\ud83d\ude14",
+  persevere:"\ud83d\ude23", phone:"\u260e\ufe0f", pig:"\ud83d\udc37",
+  pinched_fingers:"\ud83e\udd0c", pizza:"\ud83c\udf55",
+  pleading_face:"\ud83e\udd7a", point_down:"\ud83d\udc47",
+  point_left:"\ud83d\udc48", point_right:"\ud83d\udc49",
+  point_up:"\u261d\ufe0f", point_up_2:"\ud83d\udc46",
+  poop:"\ud83d\udca9", pray:"\ud83d\ude4f", punch:"\ud83d\udc4a",
+  purple_heart:"\ud83d\udc9c", pushpin:"\ud83d\udccc",
+  question:"\u2753", rabbit:"\ud83d\udc30", rage:"\ud83d\ude21",
+  rainbow:"\ud83c\udf08", raised_back_of_hand:"\ud83e\udd1a",
+  raised_hand:"\u270b", raised_hands:"\ud83d\ude4c",
+  recycle:"\u267b\ufe0f", registered:"\u00ae\ufe0f",
+  relaxed:"\u263a\ufe0f", relieved:"\ud83d\ude0c",
+  revolving_hearts:"\ud83d\udc9e", robot:"\ud83e\udd16",
+  rocket:"\ud83d\ude80", rofl:"\ud83e\udd23",
+  rolling_eyes:"\ud83d\ude44", satisfied:"\ud83d\ude06",
+  scissors:"\u2702\ufe0f", scream:"\ud83d\ude31",
+  see_no_evil:"\ud83d\ude48", ship:"\ud83d\udea2",
+  shrug:"\ud83e\udd37", shushing_face:"\ud83e\udd2b",
+  skull:"\ud83d\udc80", sleepy:"\ud83d\ude2a",
+  slightly_frowning_face:"\ud83d\ude41",
+  slightly_smiling_face:"\ud83d\ude42", smile:"\ud83d\ude04",
+  smiley:"\ud83d\ude03", smirk:"\ud83d\ude0f", snail:"\ud83d\udc0c",
+  snake:"\ud83d\udc0d", snowflake:"\u2744\ufe0f", snowman:"\u26c4",
+  sob:"\ud83d\ude2d", soccer:"\u26bd", soon:"\ud83d\udd1c",
+  sos:"\ud83c\udd98", sparkles:"\u2728",
+  sparkling_heart:"\ud83d\udc96", speak_no_evil:"\ud83d\ude4a",
+  star:"\u2b50", star2:"\ud83c\udf1f", stopwatch:"\u23f1\ufe0f",
+  strawberry:"\ud83c\udf53", stuck_out_tongue:"\ud83d\ude1b",
+  stuck_out_tongue_closed_eyes:"\ud83d\ude1d",
+  stuck_out_tongue_winking_eye:"\ud83d\ude1c",
+  sunglasses:"\ud83d\ude0e", sunny:"\u2600\ufe0f",
+  sweat_drops:"\ud83d\udca6", sweat_smile:"\ud83d\ude05",
+  symbols:"\ud83d\udd23", tada:"\ud83c\udf89", taxi:"\ud83d\ude95",
+  tea:"\ud83c\udf75", tennis:"\ud83c\udfbe",
+  thermometer_face:"\ud83e\udd12", thinking:"\ud83e\udd14",
+  thinking_face:"\ud83e\udd14", thumbsdown:"\ud83d\udc4e",
+  thumbsup:"\ud83d\udc4d", tiger:"\ud83d\udc2f",
+  timer_clock:"\u23f2\ufe0f", tired_face:"\ud83d\ude2b",
+  tm:"\u2122\ufe0f", top:"\ud83d\udd1d", train:"\ud83d\ude86",
+  triangular_flag_on_post:"\ud83d\udea9", triumph:"\ud83d\ude24",
+  trophy:"\ud83c\udfc6", turtle:"\ud83d\udc22", tv:"\ud83d\udcfa",
+  two_hearts:"\ud83d\udc95", umbrella:"\u2602\ufe0f",
+  unamused:"\ud83d\ude12", unicorn:"\ud83e\udd84",
+  unlock:"\ud83d\udd13", up:"\ud83c\udd99",
+  upside_down_face:"\ud83d\ude43", us:"\ud83c\uddfa\ud83c\uddf8",
+  v:"\u270c\ufe0f", video_camera:"\ud83d\udcf9",
+  video_game:"\ud83c\udfae", vulcan_salute:"\ud83d\udd96",
+  warning:"\u26a0\ufe0f", watch:"\u231a", wave:"\ud83d\udc4b",
+  weary:"\ud83d\ude29", whale:"\ud83d\udc33",
+  white_check_mark:"\u2705", white_heart:"\ud83e\udd0d",
+  wine_glass:"\ud83c\udf77", wink:"\ud83d\ude09",
+  worried:"\ud83d\ude1f", wrench:"\ud83d\udd27",
+  writing_hand:"\u270d\ufe0f", x:"\u274c", yellow_heart:"\ud83d\udc9b",
+  yum:"\ud83d\ude0b", za:"\ud83c\uddff\ud83c\udde6", zap:"\u26a1",
+  zipper_mouth_face:"\ud83e\udd10", zzz:"\ud83d\udca4"
+};
+function richEmojiAt(s, i) {
+  var m = s.slice(i).match(/^:([a-z0-9_+-]{1,40}):/);
+  if (!m) return null;
+  if (Object.prototype.hasOwnProperty.call(
+        RICH_EMOJI_SHORTCODES, m[1])) {
+    return { text: RICH_EMOJI_SHORTCODES[m[1]],
+      length: m[0].length };
+  }
+  var flag = m[1].match(/^flag_([a-z]{2})$/);
+  if (flag) {
+    return { text: String.fromCodePoint(
+        0x1F1E6 + flag[1].charCodeAt(0) - 97,
+        0x1F1E6 + flag[1].charCodeAt(1) - 97),
+      length: m[0].length };
+  }
+  return null;
+}
+function richEmojiSkinToneAt(s, i, prev) {
+  var m = s.slice(i).match(/^:skin-tone-([1-5]):/);
+  if (!m) return null;
+  if (!/[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(prev) &&
+      !/[\u2600-\u27BF]\uFE0F?$/.test(prev)) return null;
+  return { text: String.fromCodePoint(
+      0x1F3FA + Number(m[1])),
+    length: m[0].length };
+}
+function richEmojiShortcodes(text) {
+  var s = String(
+    text === undefined || text === null ? "" : text);
+  var out = "", i = 0;
+  while (i < s.length) {
+    if (s.slice(i, i + 2) === "\\:") {
+      out += ":"; i += 2; continue;
+    }
+    if (s.charAt(i) === ":") {
+      var hit = richEmojiSkinToneAt(s, i, out) ||
+        richEmojiAt(s, i);
+      if (hit) {
+        out += hit.text; i += hit.length; continue;
+      }
+    }
+    out += s.charAt(i); i++;
+  }
+  return out;
+}
 function richInlineTokens(text, allowLinks) {
   var s = String(text === undefined || text === null ? "" : text);
   var out = [], buf = "";
@@ -17558,7 +17786,7 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (rest[0] === "\\" && rest.length > 1 &&
-        "*_`[]~!$|=^\\".indexOf(rest[1]) !== -1) {
+        "*_`[]~!$|=^:\\".indexOf(rest[1]) !== -1) {
       buf += rest[1]; i += 2; continue;
     }
     if (rest[0] === "`") {
@@ -17579,6 +17807,15 @@ function richInlineTokens(text, allowLinks) {
       flush();
       out.push({ type: "footnote", num: Number(m[1]) });
       i += m[0].length; continue;
+    }
+    if (rest[0] === ":") {
+      var emojiPrev = buf || (out.length &&
+        out[out.length - 1].text) || "";
+      var emoji = richEmojiSkinToneAt(s, i, emojiPrev) ||
+        richEmojiAt(s, i);
+      if (emoji) {
+        buf += emoji.text; i += emoji.length; continue;
+      }
     }
     var spoiler = rest.charAt(0) === "|"
       ? richSpoilerAt(s, i) : null;
@@ -17613,10 +17850,10 @@ function richInlineTokens(text, allowLinks) {
       var linkedTitle =(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]$/.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*(?:\u200D[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*)*))\u200D?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]+|[\u200C\r]+)$/u,""):c})(decodeRichEntities(
         linked.title)
         .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
-      linkedAlt = richMaskSpoilers(
-        linkedAlt, "Spoiler");
-      linkedTitle = richMaskSpoilers(
-        linkedTitle, "Spoiler");
+      linkedAlt = richEmojiShortcodes(richMaskSpoilers(
+        linkedAlt, "Spoiler"));
+      linkedTitle = richEmojiShortcodes(richMaskSpoilers(
+        linkedTitle, "Spoiler"));
       flush();
       if (linkedSrc && /^https:/i.test(linkedSrc) &&
           linkedHref) {
@@ -17660,10 +17897,10 @@ function richInlineTokens(text, allowLinks) {
       var imgTitle =(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]$/.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*(?:\u200D[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*)*))\u200D?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]+|[\u200C\r]+)$/u,""):c})(decodeRichEntities(
         imgDest.title)
         .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
-      imgAlt = richMaskSpoilers(
-        imgAlt, "Spoiler");
-      imgTitle = richMaskSpoilers(
-        imgTitle, "Spoiler");
+      imgAlt = richEmojiShortcodes(richMaskSpoilers(
+        imgAlt, "Spoiler"));
+      imgTitle = richEmojiShortcodes(richMaskSpoilers(
+        imgTitle, "Spoiler"));
       flush();
       if (imgHref && /^https:/i.test(imgHref)) {
         out.push({ type: "image", href: imgHref,
@@ -17702,8 +17939,8 @@ function richInlineTokens(text, allowLinks) {
         var linkTitle =(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]$/.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*(?:\u200D[^\p{M}\s][\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]?\p{M}*)*))\u200D?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]+|[\u200C\r]+)$/u,""):c})(decodeRichEntities(
           linkDest.title)
           .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
-        linkTitle = richMaskSpoilers(
-          linkTitle, "Spoiler");
+        linkTitle = richEmojiShortcodes(richMaskSpoilers(
+          linkTitle, "Spoiler"));
         if (linkTitle) linkTok.title = linkTitle;
         out.push(linkTok);
         i += linkLab.length + linkDest.length; continue;
