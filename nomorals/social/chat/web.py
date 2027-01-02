@@ -455,7 +455,7 @@ __all__ = ["WebAdapter"]
 
 _CONSOLE_PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Devon — Web Console</title>
 <script data-theme-boot>(function(){try{var c=localStorage.getItem("devon.theme.v1");if(c!=="light"&&c!=="dark")c="auto";var d=c==="dark"||(c==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.style.colorScheme=d?"dark":"light";var ts=localStorage.getItem("devon.textsize.v1");var sc={small:"0.9",default:"1",large:"1.15",xlarge:"1.3"};if(!sc[ts])ts="default";document.documentElement.dataset.textsize=ts;document.documentElement.style.setProperty("--text-scale",sc[ts]);}catch(e){document.documentElement.dataset.theme="dark";document.documentElement.dataset.textsize="default";}})();</script>
 <style>
@@ -469,7 +469,7 @@ body{font-family:system-ui,sans-serif;font-size:calc(16px*var(--text-scale,1));l
 #themebtn{background:none;border:1px solid var(--line);color:var(--muted);padding:6px 12px;margin-bottom:8px}
 textarea,input,select{background:var(--panel);color:var(--text);border:1px solid var(--line)}
 button{background:var(--panel2);color:var(--text);border:1px solid var(--line)}
-main{max-width:820px;margin:0 auto;padding:20px}
+main{max-width:820px;margin:0 auto;padding:max(20px,env(safe-area-inset-top,0px)) max(20px,env(safe-area-inset-right,0px)) max(20px,env(safe-area-inset-bottom,0px)) max(20px,env(safe-area-inset-left,0px))}
 #log{display:flex;flex-direction:column;gap:10px;min-height:50vh}
 .row{max-width:85%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;word-break:break-word}
 .you{align-self:flex-end;background:var(--you)}.devon{align-self:flex-start;background:var(--panel)}
@@ -571,12 +571,12 @@ h4.richheading,h5.richheading,h6.richheading{font-size:1.02em}
 button.reactbtn{padding:2px 8px;margin-top:0;margin-right:0}
 button.reactbtn.on{border-color:var(--warn);background:var(--warn-soft);color:var(--text)}
 #clear,#clearall,#exportmd,#exportjson,#importlabel{margin-top:10px;background:none;color:var(--muted);border:1px solid var(--line);padding:6px 12px}
-#jumpnew{position:sticky;bottom:12px;margin-top:10px;background:var(--you);color:var(--text);border:none;padding:8px 16px}
+#jumpnew{position:sticky;bottom:max(12px,env(safe-area-inset-bottom,0px));margin-top:10px;background:var(--you);color:var(--text);border:none;padding:8px 16px}
 #jumpnew[hidden]{display:none}
 #notifystatus{color:var(--muted);font-size:.9em}
 button.mediaopen{background:none;border:none;padding:0;cursor:zoom-in;display:block;max-width:100%}
 button.mediaopen:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-#lightbox{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;box-sizing:border-box}
+#lightbox{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:max(16px,env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) max(16px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));box-sizing:border-box}
 #lightbox[hidden]{display:none}
 #lightboximg{max-width:100%;max-height:78vh;object-fit:contain;border-radius:8px}
 #lightboxstatus{color:#e8edf2}
@@ -613,7 +613,7 @@ background:var(--accent-soft);outline:none}
 button.audiospeedbtn{background:none;border:1px solid var(--line);color:var(--muted);padding:2px 10px;margin-top:6px;font-size:.85em}
 .audiowrap{display:block}
 #shortcutsbtn{background:none;border:1px solid var(--line);color:var(--muted);padding:6px 12px;margin-bottom:8px}
-#shortcutsmodal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:60}
+#shortcutsmodal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:60;padding:max(0px,env(safe-area-inset-top,0px)) max(0px,env(safe-area-inset-right,0px)) max(0px,env(safe-area-inset-bottom,0px)) max(0px,env(safe-area-inset-left,0px));box-sizing:border-box}
 #shortcutsmodal[hidden]{display:none}
 .shortcutscard{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:20px;max-width:560px;width:calc(100% - 40px);max-height:85vh;overflow-y:auto}
 #shortcutslist{display:grid;grid-template-columns:auto 1fr;gap:8px 16px}
