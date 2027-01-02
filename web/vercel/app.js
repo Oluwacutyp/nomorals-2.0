@@ -2310,6 +2310,15 @@ function readAloudChunks(text, maxLen) {
     while (s.length > max) {
       var cut = s.lastIndexOf(" ", max);
       if (cut < 40) cut = max;
+      /* Never split a surrogate pair:
+       * the whole emoji starts the
+       * next chunk. */
+      if (cut > 0 && cut < s.length &&
+          s.charCodeAt(cut - 1) >= 0xD800 &&
+          s.charCodeAt(cut - 1) <= 0xDBFF &&
+          s.charCodeAt(cut) >= 0xDC00 &&
+          s.charCodeAt(cut) <= 0xDFFF)
+        cut--;
       if (cur) pushCur();
       chunks.push(s.slice(0, cut).trim());
       s = s.slice(cut).trim();
@@ -12250,7 +12259,7 @@ function undeliveredMetadata(entry, device) {
   var atts = Array.isArray(entry.attachments)
     ? entry.attachments : [];
   var meta = { client_id: entry.client_id,
-    text: entry.text.slice(0, UNDELIVERED_SYNC_MAX_TEXT),
+    text: entry.text.slice(0, UNDELIVERED_SYNC_MAX_TEXT).replace(/[\uD800-\uDBFF]$/, ""),
     truncated: entry.text.length > UNDELIVERED_SYNC_MAX_TEXT,
     ts: (typeof entry.ts === "number" &&
       isFinite(entry.ts) && entry.ts > 0) ? entry.ts : 0,
@@ -15405,7 +15414,7 @@ function parseTranscriptImport(rawText) {
   }
   if (data.version !== 1 && data.version !== 2) {
     return fail("Unsupported export version " +
-      String(data.version).slice(0, 20) +
+      String(data.version).slice(0, 20).replace(/[\uD800-\uDBFF]$/, "") +
       " — this preview reads version 1 and 2 exports.");
   }
   if (!Array.isArray(data.entries)) {
@@ -15472,7 +15481,7 @@ function parseTranscriptImport(rawText) {
   }
   var exportedAt = (typeof data.exported_at === "string" &&
     /^\d{4}-\d{2}-\d{2}T/.test(data.exported_at))
-    ? data.exported_at.slice(0, 40) : "";
+    ? data.exported_at.slice(0, 40).replace(/[\uD800-\uDBFF]$/, "") : "";
   return { ok: true, error: "", preview: {
     version: data.version, exported_at: exportedAt,
     entries: entries, pins: pins, saved: saved,
