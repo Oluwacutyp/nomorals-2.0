@@ -144,8 +144,9 @@ class EntryFutureTsTests(unittest.TestCase):
                 extract(source, "saved"),
                 extract(source, "undelivered-panel")]))
         script = """
-const blocks = JSON.parse(process.argv[1]);
-const now = Number(process.argv[2]);
+const blocks = JSON.parse(require("fs")
+  .readFileSync(0, "utf8"));
+const now = Number(process.argv[1]);
 const FUT = 4102444799;
 const out = blocks.map(function (block) {
   const f = new Function(block +
@@ -177,8 +178,8 @@ const out = blocks.map(function (block) {
 console.log(JSON.stringify(out));
 """
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(pairs),
-             str(self.now)],
+            ["node", "-e", script, str(self.now)],
+            input=json.dumps(pairs),
             capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         results = json.loads(proc.stdout)

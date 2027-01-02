@@ -120,7 +120,8 @@ class SnapshotTruncUiTests(unittest.TestCase):
 
     def _run_ui(self, blocks):
         script = """
-const blocks = JSON.parse(process.argv[1]);
+const blocks = JSON.parse(require("fs")
+  .readFileSync(0, "utf8"));
 const src = blocks.join("\\n");
 const f = new Function(src +
   ";return {cleanQuote, quoteLabel, cleanPin, pinLabel," +
@@ -159,7 +160,8 @@ console.log(JSON.stringify({
 }));
 """
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(blocks)],
+            ["node", "-e", script],
+            input=json.dumps(blocks),
             capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         r = json.loads(proc.stdout)

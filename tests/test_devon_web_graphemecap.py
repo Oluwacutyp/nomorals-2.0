@@ -105,8 +105,11 @@ console.log(JSON.stringify(out));
                              "a" * 198)
             self.assertEqual(ui["flagWhole"],
                              FLAG_WHOLE)
+            # consol99: a cap after the ZWJ drops
+            # the joined sequence whole rather
+            # than keeping the first member alone.
             self.assertEqual(ui["famSplit"],
-                             "c" * 197 + MAN)
+                             "c" * 197)
             self.assertEqual(ui["famWhole"],
                              FAM_WHOLE)
             self.assertEqual(ui["flagChunks"][0],
@@ -133,8 +136,10 @@ console.log(JSON.stringify(out));
             "id": "m1", "kind": "image",
             "name": "x.png",
             "caption": "c" * 1998 + FAMILY + "tail"})
+        # consol99: cap after the ZWJ drops the
+        # joined sequence whole (see above).
         self.assertEqual(fam["caption"],
-                         "c" * 1998 + MAN)
+                         "c" * 1998)
         whole = web_mod._clean_media_descriptor({
             "id": "m1", "kind": "image",
             "name": "x.png",
