@@ -25500,7 +25500,10 @@ class WebAdapter(ChatAdapter):
                     self._heal_preview_identity_locked()
                 place_healed = \
                     self._heal_place_identity_locked()
-                if preview_healed or place_healed:
+                quote_healed = \
+                    self._heal_pending_quote_identity_locked()
+                if preview_healed or place_healed or \
+                        quote_healed:
                     self._persist_transcript_locked()
         if self.media_dir:
             with self._lock:
@@ -26777,6 +26780,18 @@ class WebAdapter(ChatAdapter):
                                   "within the next year; "
                                   "nothing was scheduled"}
         with self._lock:
+            clean_quote = self._pending_quote_locked(quote)
+            if clean_quote is not None and \
+                    self._quote_identity_refusal_locked(
+                        clean_quote["id"]):
+                return 400, {
+                    "ok": False, "code": "invalid_quote",
+                    "error": "that quote names a message "
+                             "that does not exist yet or "
+                             "a pending send - cancel "
+                             "the reply and schedule "
+                             "again; nothing was "
+                             "scheduled"}
             cap = _MAX_SCHEDULED or 50
             if len(self._scheduled) >= cap:
                 return 409, {
@@ -26790,7 +26805,6 @@ class WebAdapter(ChatAdapter):
                 "text": text[:_TRANSCRIPT_MAX_TEXT],
                 "send_at": float(send_at),
                 "created_ts": now}
-            clean_quote = self._pending_quote_locked(quote)
             if clean_quote is not None:
                 item["quote"] = clean_quote
             # Only the random origin-device tag is
@@ -28927,6 +28941,17 @@ class WebAdapter(ChatAdapter):
             base = {"latest_seq": self._transcript_seq,
                     "epoch": self._transcript_epoch}
             if isinstance(clean, dict) and \
+                    isinstance(clean.get("quote"), dict) and \
+                    self._quote_identity_refusal_locked(
+                        str(clean["quote"].get("id")
+                            or "")):
+                return 400, {
+                    "ok": False, "code": "invalid_draft",
+                    "error": "draft quote names a message "
+                             "that does not exist yet or "
+                             "a pending send; nothing "
+                             "was changed"}
+            if isinstance(clean, dict) and \
                     isinstance(clean.get("quote"), dict):
                 # Never store claimed/stale quote words: the
                 # snapshot rebuilds from the current entry,
@@ -28997,6 +29022,96 @@ class WebAdapter(ChatAdapter):
                 "composer_draft":
                     self._draft_snapshot_locked(),
                 **base}
+
+    def _quote_identity_refusal_locked(
+            self, entry_id: str) -> bool:
+        """Whether a pending quote names a non-entry identity.
+
+        A quote naming a future ``t-<seq>`` pre-claims a
+        message that does not exist yet (the real entry
+        recorded later under that id would inherit the
+        pending quote), and one naming a scheduled /
+        reminder / queued / failed / delivered /
+        cancelled / resolved / in-flight send id names
+        the send namespace, not an entry -- a pending
+        reminder id even becomes the surfaced entry's
+        id when it fires. A retained entry (deleted
+        included) or an aged-out entry quote is honest
+        and stands. Lock held.
+        """
+        if not entry_id:
+            return False
+        if any(entry.get("id") == entry_id
+               for entry in self._transcript):
+            return False
+        send_ids = {
+            str(i.get("id") or "")
+            for i in self._scheduled} | {
+            str(r.get("reminder_id") or "")
+            for r in self._reminders} | {
+            str(i.get("client_id") or "")
+            for i in self._outbox_items} | {
+            str(i.get("client_id") or "")
+            for i in self._undelivered_items} | \
+            set(self._outbox_cancelled) | \
+            set(self._undelivered_resolved) | {
+            str(r.get("client_id") or "")
+            for r in self._delivered} | \
+            set(self._send_claims)
+        if entry_id in send_ids:
+            return True
+        future = re.fullmatch(r"t-(\d+)", entry_id)
+        return future is not None and \
+            str(int(future.group(1))) == \
+            future.group(1) and \
+            int(future.group(1)) > \
+            self._transcript_seq
+
+    def _heal_pending_quote_identity_locked(self) -> bool:
+        """Drop persisted pending quotes naming a squat identity.
+
+        Draft / scheduled / failed-send quotes persisted
+        before the pending-quote identity law (or by a
+        corrupt store) could name a future ``t-<seq>``
+        or a send id; loading them would let the real
+        entry inherit the quote. The pending words
+        themselves stand; only the squat quote drops.
+        Returns True when the transcript store changed
+        (the scheduled store persists here). Lock held.
+        """
+        changed = False
+        held = self._composer_draft.get("draft")
+        if isinstance(held, dict) and isinstance(
+                held.get("quote"), dict) and \
+                self._quote_identity_refusal_locked(
+                    str(held["quote"].get("id") or "")):
+            held = dict(held)
+            held.pop("quote", None)
+            if not held.get("text") and \
+                    not held.get("attach"):
+                held = None
+            self._composer_draft = {
+                **self._composer_draft, "draft": held}
+            changed = True
+        for item in self._undelivered_items:
+            quote_id = item.get("quote_id")
+            if quote_id and (
+                    quote_id == item.get("client_id") or
+                    self._quote_identity_refusal_locked(
+                        str(quote_id))):
+                item.pop("quote_id", None)
+                changed = True
+        scheduled_changed = False
+        for item in self._scheduled:
+            quote = item.get("quote")
+            if isinstance(quote, dict) and \
+                    self._quote_identity_refusal_locked(
+                        str(quote.get("id") or "")):
+                item.pop("quote", None)
+                scheduled_changed = True
+        if scheduled_changed:
+            self._persist_scheduled_locked()
+        return changed
 
     def _place_identity_refusal_locked(
             self, clean_hash: str) -> bool:
@@ -29393,6 +29508,20 @@ class WebAdapter(ChatAdapter):
                              "sending, delivered, or "
                              "pending, so it cannot be "
                              "dismissed here",
+                    **self.
+                    _undelivered_snapshot_locked()}
+            if raw_action == "register" and item is not None \
+                    and item.get("quote_id") and \
+                    (item["quote_id"] == raw_client_id or
+                     self._quote_identity_refusal_locked(
+                         item["quote_id"])):
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_undelivered",
+                    "error": "that failed message quotes "
+                             "a message that does not "
+                             "exist yet or a pending "
+                             "send; nothing was changed",
                     **self.
                     _undelivered_snapshot_locked()}
             if raw_action == "register":
