@@ -29496,15 +29496,15 @@ class WebAdapter(ChatAdapter):
             for media_id, entry in self._media.items()
             if entry.get("stored")
         }
-        payload = json.dumps(
-            {"version": 1, "items": items},
-            sort_keys=True).encode()
         try:
+            payload = json.dumps(
+                {"version": 1, "items": items},
+                sort_keys=True, allow_nan=False).encode()
             self._ensure_media_dir()
             index_path, _bin = self._media_store_paths("")
             self._atomic_write(index_path, payload)
             self._media_store_error = ""
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self._media_store_error = type(exc).__name__
             _log.warning("web media store index write failed (%s); "
                          "media stays fetchable in-process only",
@@ -29629,13 +29629,42 @@ class WebAdapter(ChatAdapter):
             kind = str(entry.get("kind") or "")
             if kind not in ("image", "audio", "video", "document"):
                 kind = "document"
-            try:
-                size = int(entry.get("size"))
-                expires = float(entry.get("expires"))
-                seen = float(entry.get("seen"))
-            except (TypeError, ValueError, OverflowError):
+            # Live-tail law, no coercion: size is a real int
+            # and expires/seen are real finite numbers inside
+            # one TTL window (plus a small sibling clock
+            # skew). Raw int()/float() coercion loaded an
+            # Infinity/NaN/string/far-future expires as a
+            # live entry -- now > expires is False for
+            # Infinity/NaN -- so the bytes stayed fetchable
+            # past the TTL forever and the index re-persisted
+            # the Infinity/NaN literals as invalid JSON; a
+            # corrupt seen poisoned oldest-first eviction.
+            size = entry.get("size")
+            expires = entry.get("expires")
+            seen = entry.get("seen")
+            ttl = _MEDIA_TTL_SECONDS or 3600
+            if isinstance(size, bool) \
+                    or not isinstance(size, int) \
+                    or isinstance(expires, bool) \
+                    or not isinstance(expires, (int, float)) \
+                    or expires != expires \
+                    or expires in (float("inf"), float("-inf")) \
+                    or isinstance(seen, bool) \
+                    or not isinstance(seen, (int, float)) \
+                    or seen != seen \
+                    or seen in (float("inf"), float("-inf")) \
+                    or not 0 < seen <= now + 300 \
+                    or expires > now + ttl + 300:
                 changed = True
+                _index, bin_path = \
+                    self._media_store_paths(media_id)
+                try:
+                    os.unlink(bin_path)
+                except OSError:
+                    pass
                 continue
+            expires = float(expires)
+            seen = float(seen)
             _index, bin_path = self._media_store_paths(media_id)
             if (_MAX_MEDIA_BYTES and size > _MAX_MEDIA_BYTES) \
                     or size < 0 or now > expires:
