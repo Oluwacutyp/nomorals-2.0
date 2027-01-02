@@ -16028,6 +16028,45 @@ function deleteFocusPlan(focused, outcome, focusNow,
   return "composer";
 }
 /* deletefocus:end */
+/* modalfocus:start — pure modal focus logic,
+ * node-tested by extraction, identical in both
+ * UIs. Settings and Keyboard-shortcuts declared
+ * aria-modal but Tab walked straight out into the
+ * page behind (only the lightbox trapped Tab),
+ * and closing Settings dropped keyboard focus to
+ * the page body with no opener captured. The tab
+ * plan wraps at the dialog edges and pulls focus
+ * back in when it is not on a dialog control;
+ * mid-dialog Tab stays the browser's own. The
+ * return plan goes back to the opener (else a
+ * named fallback) only when focus was inside the
+ * dialog or on the body; focus the user already
+ * moved elsewhere is never stolen and junk never
+ * moves focus. */
+function modalTabPlan(count, index, shift) {
+  if (typeof count !== "number" ||
+      !isFinite(count) || count < 1 ||
+      Math.floor(count) !== count)
+    return -1;
+  if (typeof index !== "number" ||
+      !isFinite(index) ||
+      Math.floor(index) !== index ||
+      index < -1 || index >= count)
+    return -1;
+  if (shift !== true && shift !== false)
+    return -1;
+  if (index === -1) return shift ? count - 1 : 0;
+  if (!shift && index === count - 1) return 0;
+  if (shift && index === 0) return count - 1;
+  return -1;
+}
+function modalReturnPlan(hasOpener, focusWhere) {
+  if (focusWhere !== "inside" &&
+      focusWhere !== "body")
+    return "";
+  return hasOpener === true ? "opener" : "fallback";
+}
+/* modalfocus:end */
 function cleanEntry(r){if(!r||(r.role!=="you"&&r.role!=="devon")||
 typeof r.text!=="string")return null;
 if(r.deleted===true){var t={role:r.role,text:"",deleted:true};
@@ -21498,6 +21537,23 @@ shortcutsReturnFocus=null;}}
 function lightboxIsOpen(){
 var box=document.getElementById("lightbox");
 return !!(box&&!box.hidden);}
+function trapModalTab(modal){
+if(!modal||modal._modalTrapWired)return;
+modal._modalTrapWired=true;
+modal.addEventListener("keydown",function(ev){
+if(ev.key!=="Tab"||modal.hidden)return;
+var nodes=modal.querySelectorAll(
+"button:not([disabled]),input:not([disabled]),"+
+"select:not([disabled]),textarea:not([disabled]),"+
+"a[href],[tabindex]:not([tabindex='-1'])");
+var list=[];
+Array.prototype.forEach.call(nodes,function(n){
+if(n.offsetParent!==null||
+n===document.activeElement)list.push(n);});
+var index=list.indexOf(document.activeElement);
+var target=modalTabPlan(list.length,index,!!ev.shiftKey);
+if(target>=0&&list[target]){
+ev.preventDefault();list[target].focus();}});}
 (function wireShortcuts(){
 document.getElementById("shortcutsbtn")
 .addEventListener("click",function(){
@@ -21505,6 +21561,7 @@ setShortcutsOpen(!shortcutsOpen());});
 document.getElementById("shortcutsclose")
 .addEventListener("click",function(){
 setShortcutsOpen(false);});
+trapModalTab(document.getElementById("shortcutsmodal"));
 document.getElementById("shortcutsmodal")
 .addEventListener("click",function(ev){
 if(ev.target===document.getElementById("shortcutsmodal"))
