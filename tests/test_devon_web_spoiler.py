@@ -166,10 +166,16 @@ console.log(JSON.stringify(out));
             "spoiler", json.dumps(r["empty"]))
         self.assertNotIn(
             "spoiler", json.dumps(r["unclosed"]))
-        # Inside a link label the words stand plain:
-        # no button nested in an anchor.
-        self.assertNotIn(
-            "spoiler", json.dumps(r["inLink"]))
+        # Inside a link label the spoiler still hides
+        # (audit156): the reveal tap is guarded so it
+        # never navigates.
+        self.assertEqual(r["inLink"], [
+            {"type": "link",
+             "href": "https://example.com",
+             "children": [
+                 {"type": "spoiler", "children": [
+                     {"type": "text",
+                      "text": "label"}]}]}])
         # Panel lists only the open link, never the
         # spoiler's destination or label.
         self.assertEqual(r["panel"], [
