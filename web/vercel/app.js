@@ -2878,7 +2878,11 @@ function framedDirPlan(words, frame) {
  * collapse. The expanded choice is keyed by
  * entry so it survives rebuilds, and search
  * or deep-link jumps expand their target so
- * a highlighted match is never clipped. */
+ * a highlighted match is never clipped. A
+ * long media caption collapses the same way,
+ * keyed per media under its entry so the
+ * attachments of one entry toggle apart while
+ * an entry jump still opens its captions. */
 var LONG_MSG_CHARS = 1500;
 var LONG_MSG_LINES = 24;
 function longMsgNum(n) {
@@ -2898,22 +2902,28 @@ function longMsgPlan(text) {
         " characters" : "",
     lessLabel: "Show less" };
 }
-function longMsgKey(entry) {
+function longMsgKey(entry, suffix) {
   if (!entry || typeof entry !== "object") return "";
+  var base = "";
   var id = entry.id;
   if (typeof id === "string" &&
       /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
       id !== "__proto__" && id !== "constructor" &&
       id !== "prototype")
-    return "id:" + id;
-  if (typeof entry.seq === "number" &&
+    base = "id:" + id;
+  else if (typeof entry.seq === "number" &&
       isFinite(entry.seq) && entry.seq > 0)
-    return "seq:" + Math.floor(entry.seq);
-  var cid = entry.client_id;
-  if (typeof cid === "string" &&
-      /^[A-Za-z0-9_-]{1,128}$/.test(cid))
-    return "client:" + cid;
-  return "";
+    base = "seq:" + Math.floor(entry.seq);
+  else {
+    var cid = entry.client_id;
+    if (typeof cid === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(cid))
+      base = "client:" + cid;
+  }
+  if (!base || typeof suffix !== "string") return base;
+  var clean = suffix.replace(/[^A-Za-z0-9_-]/g, "")
+    .slice(0, 64);
+  return clean ? base + ":cap:" + clean : base;
 }
 /* longmsg:end */
 /* prefsync:start — pure preferences-sync logic,
@@ -15010,18 +15020,22 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
   function expandLongMsg(entry) {
     var key = longMsgKey(entry);
     if (key) longMsgExpanded[key] = true;
-    if (entry && entry._longMsgPaint)
+    if (entry && entry._longMsgPaints)
+      entry._longMsgPaints.forEach(function (p) { p(); });
+    else if (entry && entry._longMsgPaint)
       entry._longMsgPaint();
   }
-  function longMsgToggle(entry, body, text) {
+  function longMsgToggle(entry, body, text, suffix) {
     var plan = longMsgPlan(text);
     if (!plan.collapsible) return null;
-    var key = longMsgKey(entry);
+    var baseKey = longMsgKey(entry);
+    var key = longMsgKey(entry, suffix);
     var localOpen = false;
     var btn = el("button", "longmsgtoggle");
     btn.type = "button";
     function paint() {
-      var open = key ? !!longMsgExpanded[key] : localOpen;
+      var open = key ? !!(longMsgExpanded[key] ||
+        longMsgExpanded[baseKey]) : localOpen;
       body.classList.toggle("longmsg-collapsed", !open);
       btn.textContent = open ? plan.lessLabel :
         plan.moreLabel;
@@ -15030,9 +15044,11 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     }
     btn.onclick = function () {
       if (key) {
-        if (longMsgExpanded[key])
+        if (longMsgExpanded[key] ||
+            longMsgExpanded[baseKey]) {
           delete longMsgExpanded[key];
-        else {
+          delete longMsgExpanded[baseKey];
+        } else {
           var keys = Object.keys(longMsgExpanded);
           if (keys.length >= 200)
             delete longMsgExpanded[keys[0]];
@@ -15042,10 +15058,17 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       paint();
     };
     if (entry && typeof entry === "object") {
+      var paints = entry._longMsgPaints || [];
+      paints.push(paint);
       try {
+        Object.defineProperty(entry, "_longMsgPaints",
+          { value: paints, configurable: true });
         Object.defineProperty(entry, "_longMsgPaint",
           { value: paint, configurable: true });
-      } catch (e) { entry._longMsgPaint = paint; }
+      } catch (e) {
+        entry._longMsgPaints = paints;
+        entry._longMsgPaint = paint;
+      }
     }
     paint();
     return btn;
@@ -18843,10 +18866,16 @@ function panelCacheLive(id,entries,floor){
     var bubble = el("div", "chat-bubble chat-media");
     var qb = opts && quoteBlock(opts.quote);
     if (qb) bubble.appendChild(qb);
-    var label = el("div", "chat-media-label",
-      (caption ? caption + "\n" : "") + "Loading " + name + "…");
-    applyFramedDir(label, caption, label.textContent);
+    var label = el("div", "chat-media-label", caption);
+    applyFramedDir(label, caption, caption);
     bubble.appendChild(label);
+    var capBtn = longMsgToggle(
+      (opts && opts.entry) || (opts && opts.originEntry) || opts,
+      label, caption, media.id);
+    if (capBtn) bubble.appendChild(capBtn);
+    var status = el("div", "chat-media-status",
+      "Loading " + name + "…");
+    bubble.appendChild(status);
     if (opts && opts.entry && opts.entry.edited) {
       bubble.appendChild(el("div", "chat-edited-mark",
         "(edited)"));
@@ -18928,7 +18957,7 @@ function panelCacheLive(id,entries,floor){
       linkEntryNode(opts.entry, row, bubble, null, null);
     }
     if (!media.id) {
-      label.textContent = (caption ? caption + "\n" : "") +
+      status.textContent =
         "Media unavailable: no media id was supplied.";
       return;
     }
@@ -18944,7 +18973,7 @@ function panelCacheLive(id,entries,floor){
             caption_truncated:
               media.caption_truncated === true },
           adoptedOrigin, presenceSynced));
-      label.textContent = caption;
+      status.textContent = "";
       bubble.appendChild(adoptedPlayer.node);
       if (adoptedPlayer.speed) {
         bubble.appendChild(adoptedPlayer.speed);
@@ -19029,7 +19058,7 @@ function panelCacheLive(id,entries,floor){
         }
         if (node.tagName !== "BUTTON") node.src = url;
         if (node.tagName === "A") node.href = url;
-        label.textContent = caption;
+        status.textContent = "";
         bubble.appendChild(node);
         if (speedBtn) speedBtn.setAttribute(
           "data-inline-speed",
@@ -19041,7 +19070,7 @@ function panelCacheLive(id,entries,floor){
         if (unreadNear()) log.scrollTop = log.scrollHeight;
       })
       .catch(function (err) {
-        label.textContent = (caption ? caption + "\n" : "") +
+        status.textContent =
           "Media unavailable: " + err.message;
       });
   }

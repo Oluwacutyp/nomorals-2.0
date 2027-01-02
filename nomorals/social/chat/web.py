@@ -503,6 +503,7 @@ padding:8px;margin-top:6px}
 #searchstatus{color:var(--muted);font-size:.9em}
 mark.searchmark{background:var(--mark);color:var(--mark-text);border-radius:3px;padding:0 1px}
 .codeblock,.richtable-wrap{direction:ltr}
+.medialabel,.mediastatus{white-space:pre-wrap}
 .longmsg-collapsed{max-height:16em;overflow:hidden;-webkit-mask-image:linear-gradient(to bottom,black 82%,transparent);mask-image:linear-gradient(to bottom,black 82%,transparent)}
 .longmsgtoggle{background:none;border:1px solid currentColor;border-radius:8px;color:inherit;padding:2px 10px;margin-top:6px;font-size:.85em;cursor:pointer;display:block}
 .codeblock{margin:6px 0;border-radius:8px;background:rgba(0,0,0,.3);overflow:hidden}
@@ -3112,7 +3113,11 @@ function framedDirPlan(words, frame) {
  * collapse. The expanded choice is keyed by
  * entry so it survives rebuilds, and search
  * or deep-link jumps expand their target so
- * a highlighted match is never clipped. */
+ * a highlighted match is never clipped. A
+ * long media caption collapses the same way,
+ * keyed per media under its entry so the
+ * attachments of one entry toggle apart while
+ * an entry jump still opens its captions. */
 var LONG_MSG_CHARS = 1500;
 var LONG_MSG_LINES = 24;
 function longMsgNum(n) {
@@ -3132,22 +3137,28 @@ function longMsgPlan(text) {
         " characters" : "",
     lessLabel: "Show less" };
 }
-function longMsgKey(entry) {
+function longMsgKey(entry, suffix) {
   if (!entry || typeof entry !== "object") return "";
+  var base = "";
   var id = entry.id;
   if (typeof id === "string" &&
       /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
       id !== "__proto__" && id !== "constructor" &&
       id !== "prototype")
-    return "id:" + id;
-  if (typeof entry.seq === "number" &&
+    base = "id:" + id;
+  else if (typeof entry.seq === "number" &&
       isFinite(entry.seq) && entry.seq > 0)
-    return "seq:" + Math.floor(entry.seq);
-  var cid = entry.client_id;
-  if (typeof cid === "string" &&
-      /^[A-Za-z0-9_-]{1,128}$/.test(cid))
-    return "client:" + cid;
-  return "";
+    base = "seq:" + Math.floor(entry.seq);
+  else {
+    var cid = entry.client_id;
+    if (typeof cid === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(cid))
+      base = "client:" + cid;
+  }
+  if (!base || typeof suffix !== "string") return base;
+  var clean = suffix.replace(/[^A-Za-z0-9_-]/g, "")
+    .slice(0, 64);
+  return clean ? base + ":cap:" + clean : base;
 }
 /* longmsg:end */
 /* prefsync:start — pure preferences-sync logic,
@@ -15169,15 +15180,19 @@ var longMsgExpanded={};
 function expandLongMsg(entry){
 var key=longMsgKey(entry);
 if(key)longMsgExpanded[key]=true;
-if(entry&&entry._longMsgPaint)entry._longMsgPaint();}
-function longMsgToggle(entry,body,text){
+if(entry&&entry._longMsgPaints)
+entry._longMsgPaints.forEach(function(p){p();});
+else if(entry&&entry._longMsgPaint)entry._longMsgPaint();}
+function longMsgToggle(entry,body,text,suffix){
 var plan=longMsgPlan(text);
 if(!plan.collapsible)return null;
-var key=longMsgKey(entry),localOpen=false;
+var baseKey=longMsgKey(entry);
+var key=longMsgKey(entry,suffix),localOpen=false;
 var btn=document.createElement("button");
 btn.type="button";btn.className="longmsgtoggle";
 function paint(){
-var open=key?!!longMsgExpanded[key]:localOpen;
+var open=key?!!(longMsgExpanded[key]||
+longMsgExpanded[baseKey]):localOpen;
 if(body.classList)body.classList.toggle(
 "longmsg-collapsed",!open);
 btn.textContent=open?plan.lessLabel:plan.moreLabel;
@@ -15185,16 +15200,22 @@ if(btn.setAttribute)btn.setAttribute("aria-expanded",
 open?"true":"false");}
 btn.onclick=function(){
 if(key){
-if(longMsgExpanded[key])delete longMsgExpanded[key];
+if(longMsgExpanded[key]||longMsgExpanded[baseKey]){
+delete longMsgExpanded[key];
+delete longMsgExpanded[baseKey];}
 else{var keys=Object.keys(longMsgExpanded);
 if(keys.length>=200)delete longMsgExpanded[keys[0]];
 longMsgExpanded[key]=true;}}
 else localOpen=!localOpen;
 paint();};
 if(entry&&typeof entry==="object"){
-try{Object.defineProperty(entry,"_longMsgPaint",
+var paints=entry._longMsgPaints||[];paints.push(paint);
+try{Object.defineProperty(entry,"_longMsgPaints",
+{value:paints,configurable:true});
+Object.defineProperty(entry,"_longMsgPaint",
 {value:paint,configurable:true});}
-catch(e){entry._longMsgPaint=paint;}}
+catch(e){entry._longMsgPaints=paints;
+entry._longMsgPaint=paint;}}
 paint();return btn;}
 function applyTextDir(node,text){if(!node)return;
 var dir=textDirPlan(text);
@@ -18207,14 +18228,14 @@ if(node._player)node._player.src=url;
 else if(node.tagName!=="BUTTON")node.src=url;
 if(node.tagName==="A")node.href=url;return node;}
 var mediaCache={};
-function fetchMedia(d,label,m,entry){
+function fetchMedia(d,label,m,entry,status){
 var adoptedPlayer=adoptInlinePlayer(
 inlinePlayerKey(String(m.id),m.kind));
 if(adoptedPlayer){
 if(adoptedPlayer.player.setAttribute)
 adoptedPlayer.player.setAttribute("aria-label",
 mediaNodeLabel(m,entry,presenceSynced));
-label.textContent=m.caption||"";
+status.textContent="";
 d.appendChild(adoptedPlayer.node);
 if(entry&&entry.id)tagEntryFocus(d,entry.id);
 if(adoptedPlayer.playing&&adoptedPlayer.player.paused&&
@@ -18223,13 +18244,12 @@ var resumed=adoptedPlayer.player.play();
 if(resumed&&resumed.catch)resumed.catch(function(){});}
 return;}
 var cached=mediaCache[m.id];
-if(cached){if(cached.url){label.textContent=m.caption||"";
+if(cached){if(cached.url){status.textContent="";
 d.appendChild(mediaNode(m,cached.url,entry));
 if(entry&&entry.id)tagEntryFocus(d,entry.id);}else{
-label.textContent=(m.caption?m.caption+"\\n":"")+
-"Media unavailable: "+cached.error;}return;}
-label.textContent=(m.caption?m.caption+"\\n":"")+
-"Loading "+(m.name||"media")+"…";
+status.textContent="Media unavailable: "+cached.error;}
+return;}
+status.textContent="Loading "+(m.name||"media")+"…";
 var headers={};if(tok())headers["X-Console-Token"]=tok();
 var streamable=(m.kind==="image"||m.kind==="audio"||m.kind==="video");
 var start=streamable?ensureMediaWorker():Promise.resolve(false);
@@ -18239,9 +18259,9 @@ if(ready)probeHeaders["Range"]="bytes=0-0";
 return fetch("/console/media?id="+encodeURIComponent(m.id),
 {headers:probeHeaders}).then(function(r){
 if(r.status===403){document.getElementById("tokenbox").hidden=false;
-label.textContent=(m.caption?m.caption+"\\n":"")+
-"Media locked: enter the console token above and it will load here.";
-lockedMedia.push(function(){fetchMedia(d,label,m,entry);});
+status.textContent="Media locked: enter the console token above and it will load here.";
+lockedMedia.push(function(){
+fetchMedia(d,label,m,entry,status);});
 throw new Error("locked");}
 if(!r.ok)throw new Error(r.status===410?
 "this media expired or is no longer available":"console answered "+r.status);
@@ -18253,19 +18273,25 @@ return r.blob();});}).then(function(b){
 var url=(b&&b.streamUrl)?b.streamUrl:URL.createObjectURL(b);
 mediaCache[m.id]={url:url};
 var node=mediaNode(m,url,entry);
-label.textContent=m.caption||"";d.appendChild(node);
+status.textContent="";d.appendChild(node);
 if(entry&&entry.id)tagEntryFocus(d,entry.id);
 if(unreadNear())window.scrollTo(0,document.body.scrollHeight);})
 .catch(function(e){if(e.message!=="locked"){
 mediaCache[m.id]={error:e.message};
-label.textContent=(m.caption?m.caption+"\\n":"")+
-"Media unavailable: "+e.message;}});}
+status.textContent="Media unavailable: "+e.message;}});}
 function renderMedia(m,role,undelivered,entry,ts,originEntry){var d=document.createElement("div");
 d.className="row "+(role==="you"?"you":"devon")+(undelivered?" undelivered":"");
 if(entry){var q=quoteBlock(entry);if(q)d.appendChild(q);}
 var label=document.createElement("div");
-applyFramedDir(label,m&&m.caption,"Loading");
+label.className="medialabel";
+label.textContent=(m&&m.caption)||"";
+applyFramedDir(label,m&&m.caption,m&&m.caption);
 d.appendChild(label);
+var capBtn=longMsgToggle(entry||originEntry,label,m.caption||"",m.id);
+if(capBtn)d.appendChild(capBtn);
+var status=document.createElement("div");
+status.className="mediastatus";
+d.appendChild(status);
 d.appendChild(stampNode(entry||{ts:ts,
 undelivered:!!undelivered}));
 if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);
@@ -18283,7 +18309,7 @@ Object.defineProperty(entry,"_node",{value:d,configurable:true});
 tagEntryFocus(d,entry.id);}
 appendStampDivider(entry||{ts:ts});
 log.appendChild(d);
-fetchMedia(d,label,m,originEntry||entry||{role:role});return d;}
+fetchMedia(d,label,m,originEntry||entry||{role:role},status);return d;}
 function addMedia(raw,entryId,seq,role,ts){
 addAttachments([raw],entryId,seq,role,undefined,undefined,ts);}
 function addAttachments(rawList,entryId,seq,role,text,quote,ts){var list=cleanMediaList(rawList);
