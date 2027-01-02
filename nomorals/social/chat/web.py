@@ -26417,15 +26417,32 @@ class WebAdapter(ChatAdapter):
         items: list[dict[str, Any]] = []
         seen: set[str] = set()
         quote_cleaned = False
+        # Live-tail + identity law, like the routes:
+        # a row beyond one max-ahead window (+skew)
+        # can never fire inside it yet filled the cap
+        # and refused every new schedule; an id under
+        # a cancel/resolve tombstone fired anyway at
+        # the tick (the tombstone wins at intake), and
+        # an id naming a retained entry would claim
+        # that entry's identity as its dedupe client_id.
+        horizon = time.time() + \
+            _SCHEDULED_MAX_AHEAD_SECONDS + 300
+        reserved = set(self._outbox_cancelled) | \
+            set(self._undelivered_resolved) | \
+            {str(e.get("id") or "")
+             for e in self._transcript}
         for raw_item in parsed["scheduled"]:
             if not isinstance(raw_item, dict):
+                quote_cleaned = True
                 continue
             sched_id = _clean_str(raw_item.get("id"))
             text = raw_item.get("text")
             if not _ENTRY_ID_RE.match(sched_id) or \
                     sched_id in seen or \
+                    sched_id in reserved or \
                     not isinstance(text, str) or \
                     not text.strip():
+                quote_cleaned = True
                 continue
             # Real numbers only, like the routes:
             # bool send_at read as 1.0 (overdue,
@@ -26433,7 +26450,8 @@ class WebAdapter(ChatAdapter):
             # was held as a real schedule.
             send_at = _clean_persisted_ts(
                 raw_item.get("send_at"))
-            if not send_at:
+            if not send_at or send_at > horizon:
+                quote_cleaned = True
                 continue
             created = _clean_persisted_ts(
                 raw_item.get("created_ts"))
@@ -26865,23 +26883,42 @@ class WebAdapter(ChatAdapter):
             return
         items: list[dict[str, Any]] = []
         seen: set[str] = set()
+        cleaned = False
+        # Same live-tail + identity law as scheduled:
+        # beyond-window rows filled the cap forever; a
+        # reminder id a pending scheduled send already
+        # holds fired second and deduped away silently;
+        # tombstoned / entry-naming ids never surface.
+        horizon = time.time() + \
+            _SCHEDULED_MAX_AHEAD_SECONDS + 300
+        reserved = set(self._outbox_cancelled) | \
+            set(self._undelivered_resolved) | \
+            {str(e.get("id") or "")
+             for e in self._transcript} | \
+            {str(i.get("id") or "")
+             for i in self._scheduled}
         for raw_item in parsed["reminders"]:
             if not isinstance(raw_item, dict):
+                cleaned = True
                 continue
             reminder_id = _clean_str(
                 raw_item.get("reminder_id"))
             entry_id = _clean_str(raw_item.get("id"))
             if not _ENTRY_ID_RE.match(reminder_id) or \
                     reminder_id in seen or \
+                    reminder_id in reserved or \
                     not _ENTRY_ID_RE.match(entry_id):
+                cleaned = True
                 continue
             seq = _clean_persisted_seq(
                 raw_item.get("seq", 0))
             if seq is None:
+                cleaned = True
                 continue
             remind_at = _clean_persisted_ts(
                 raw_item.get("remind_at"))
-            if not remind_at:
+            if not remind_at or remind_at > horizon:
+                cleaned = True
                 continue
             created = _clean_persisted_ts(
                 raw_item.get("created_ts"))
@@ -26897,6 +26934,8 @@ class WebAdapter(ChatAdapter):
             items.append(record)
         items.sort(key=lambda i: i["remind_at"])
         self._reminders = items[:_MAX_REMINDERS or 50]
+        if cleaned or len(items) > len(self._reminders):
+            self._persist_reminders_locked()
 
     def _reminder_snapshots_locked(
             self) -> list[dict[str, Any]]:

@@ -166,7 +166,9 @@ class RouteBoundsTests(unittest.TestCase):
                  "send_at": "4102444700",
                  "created_ts": "123"},
                 {"id": "s3", "text": "ok",
-                 "send_at": 4102444700,
+                 # In-window (consol44 pending-tail
+                 # law drops beyond max-ahead).
+                 "send_at": int(time.time()) + 3600,
                  "created_ts": 123}]}))
         loaded = WebAdapter(
             host="127.0.0.1", port=0, token="",

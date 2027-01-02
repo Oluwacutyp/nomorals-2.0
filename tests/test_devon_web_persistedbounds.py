@@ -16,6 +16,7 @@ records pass unchanged. Landed != live.
 import json
 import pathlib
 import tempfile
+import time
 import unittest
 
 from nomorals.social.chat.web import WebAdapter
@@ -103,13 +104,17 @@ class PersistedBoundsTests(unittest.TestCase):
         self.assertNotIn("NaN", dumped)
 
     def test_reminder_seq_bound_and_valid_kept(self):
+        # remind_at inside the max-ahead window
+        # (consol44 pending-tail law drops beyond it).
         adapter = _load(
             '{"version":1,"reminders":['
             '{"reminder_id":"r1","id":"e1",'
-            '"remind_at":2000000000,"seq":%s},'
+            '"remind_at":%d,"seq":%s},'
             '{"reminder_id":"r2","id":"e1",'
-            '"remind_at":2000000000,"seq":7,'
-            '"created_ts":Infinity}]}' % BIG,
+            '"remind_at":%d,"seq":7,'
+            '"created_ts":Infinity}]}'
+            % (int(time.time()) + 3600, BIG,
+               int(time.time()) + 3600),
             "reminders.json")
         self.assertEqual(
             [(r["reminder_id"], r["seq"],
