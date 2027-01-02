@@ -169,3 +169,181 @@ def test_registered_personal_and_listed():
     assert listed.count("mediavault") == 1
     parsed = control.parse_control("/mediavault timeline")
     assert parsed is not None and parsed.kind == "mediavault"
+
+
+# ── inbound auto-ingest (bridge arrival wiring) ──────────────────
+
+def _msg(tmp_path, media, text="", meta=None, incoming=True,
+         sender="Ada", message_id="m1"):
+    from nomorals.social.chat.base import ChatMessage, ChatRef
+    return ChatMessage(
+        chat=ChatRef(platform="whatsapp", chat_id="123@g.us",
+                     kind="group"),
+        incoming=incoming, text=text, sender=sender,
+        sender_id="234800", media=media, message_id=message_id,
+        meta=dict(meta or {}))
+
+
+def test_ingest_message_vaults_inbound_media(store, tmp_path):
+    from nomorals.social.chat.base import MediaRef
+    from nomorals.social.chat.mediavault import ingest_message
+    p = _file(tmp_path, "vn.ogg", b"voice-bytes")
+    msg = _msg(tmp_path, [MediaRef(path=p, kind="voice",
+                                   is_voice=True)])
+    out = ingest_message(msg, store=store)
+    assert len(out) == 1 and out[0]["status"] == "vaulted"
+    entry = store.get(out[0]["id"])
+    assert entry["kind"] == "voice" and entry["sender"] == "Ada"
+    assert entry["chat_key"] == "whatsapp:123@g.us"
+    assert entry["consent"] == "pending"
+    assert msg.meta["mediavault_ids"] == [entry["id"]]
+    # Redelivery of the same message never duplicates the entry.
+    again = ingest_message(msg, store=store)
+    assert again[0]["status"] == "deduped"
+    assert len(store.timeline()) == 1
+
+
+def test_ingest_kinds_caption_and_owner(store, tmp_path):
+    from nomorals.social.chat.base import MediaRef
+    from nomorals.social.chat.mediavault import ingest_message
+    img = _file(tmp_path, "a.jpg", b"jpg")
+    doc = _file(tmp_path, "b.pdf", b"pdf")
+    msg = _msg(tmp_path,
+               [MediaRef(path=img, kind="image"),
+                MediaRef(path=doc, kind="document", name="rent.pdf")],
+               text="the receipt")
+    out = ingest_message(msg, store=store, sender_is_owner=True)
+    kinds = [store.get(o["id"])["kind"] for o in out]
+    assert kinds == ["photo", "document"]
+    assert store.get(out[0]["id"])["caption"] == "the receipt"
+    assert store.get(out[0]["id"])["consent"] == "owner"
+    assert "rent.pdf" in store.get(out[1]["id"])["caption"]
+
+
+def test_ingest_view_once_tombstone_only(store, tmp_path):
+    from nomorals.social.chat.base import MediaRef
+    from nomorals.social.chat.mediavault import ingest_message
+    p = _file(tmp_path, "secret.jpg", b"secret")
+    msg = _msg(tmp_path,
+               [MediaRef(path=p, kind="image", view_once=True)],
+               text="do not keep")
+    out = ingest_message(msg, store=store)
+    assert out[0]["status"] == "tombstoned"
+    entry = store.get(out[0]["id"])
+    assert entry["state"] == "tombstone" and entry["caption"] == ""
+    assert entry["vault_path"] == ""
+    assert store.timeline() == []
+    # Replay plants no second tombstone.
+    ingest_message(msg, store=store)
+    assert store.stats()["tombstones"] == 1
+
+
+def test_ingest_skips_outbound_bots_and_optout(store, tmp_path,
+                                               monkeypatch):
+    from nomorals.social.chat.base import MediaRef
+    from nomorals.social.chat.mediavault import ingest_message
+    p = _file(tmp_path, "a.jpg", b"jpg")
+    media = [MediaRef(path=p, kind="image")]
+    assert ingest_message(_msg(tmp_path, media, incoming=False),
+                          store=store) == []
+    assert ingest_message(
+        _msg(tmp_path, media, meta={"sender_is_bot": True}),
+        store=store) == []
+    assert ingest_message(
+        _msg(tmp_path, media, meta={"mediavault_ingest": False}),
+        store=store) == []
+    monkeypatch.setenv("NM_MEDIAVAULT_INGEST", "off")
+    assert ingest_message(_msg(tmp_path, media), store=store) == []
+    assert store.timeline() == []
+
+
+def test_ingest_oversize_and_missing_never_raise(store, tmp_path,
+                                                 monkeypatch):
+    from nomorals.social.chat.base import MediaRef
+    from nomorals.social.chat.mediavault import ingest_message
+    big = _file(tmp_path, "big.mp4", b"x" * 2048)
+    monkeypatch.setenv("NM_MEDIAVAULT_MAX_MB", "0.001")
+    out = ingest_message(
+        _msg(tmp_path, [MediaRef(path=big, kind="video")]),
+        store=store)
+    assert out[0]["status"] == "skipped"
+    assert "too large" in out[0]["reason"]
+    out = ingest_message(
+        _msg(tmp_path,
+             [MediaRef(path=str(tmp_path / "gone.jpg"),
+                       kind="image")], message_id="m2"),
+        store=store)
+    assert out[0]["status"] == "skipped"
+    assert store.timeline() == []
+
+
+def test_sender_deleted_event_tombstones_and_bans(store, tmp_path):
+    from nomorals.social.chat.base import MediaRef
+    from nomorals.social.chat.mediavault import ingest_message
+    p = _file(tmp_path, "a.ogg", b"voice")
+    msg = _msg(tmp_path, [MediaRef(path=p, kind="voice")])
+    entry_id = ingest_message(msg, store=store)[0]["id"]
+    gone = _msg(tmp_path, [], meta={"sender_deleted": True,
+                                    "deleted_message_id": "m1"},
+                message_id="del1")
+    out = ingest_message(gone, store=store)
+    assert out and out[0]["status"] == "tombstoned"
+    assert store.get(entry_id)["state"] == "tombstone"
+    assert not os.path.exists(store.get(entry_id)["vault_path"]
+                              or "x")
+    # The same bytes arriving again are refused, never resurrected.
+    out = ingest_message(
+        _msg(tmp_path, [MediaRef(path=p, kind="voice")],
+             message_id="m9"), store=store)
+    assert out[0]["status"] == "refused"
+    # Delete-before-arrival also bans the later arrival.
+    ingest_message(_msg(tmp_path, [],
+                        meta={"sender_deleted": True,
+                              "deleted_message_id": "m77"},
+                        message_id="del2"), store=store)
+    late = _file(tmp_path, "late.jpg", b"late")
+    out = ingest_message(
+        _msg(tmp_path, [MediaRef(path=late, kind="image")],
+             message_id="m77"), store=store)
+    assert out[0]["status"] == "refused"
+
+
+def test_ingest_transcript_meta_and_note(store, tmp_path):
+    from nomorals.social.chat.base import MediaRef
+    from nomorals.social.chat.mediavault import ingest_message, note_transcript_for_message
+    p = _file(tmp_path, "a.ogg", b"voice")
+    msg = _msg(tmp_path, [MediaRef(path=p, kind="voice")],
+               meta={"transcript": "the price is fine"})
+    entry_id = ingest_message(msg, store=store)[0]["id"]
+    assert store.search("price")[0]["id"] == entry_id
+    # STT finishing after ingest attaches to the same entry.
+    assert note_transcript_for_message(
+        msg, "updated words", store=store) == 1
+    assert store.get(entry_id)["transcript"] == "updated words"
+
+
+def test_runtime_intake_helper_wires_ingest(store, tmp_path):
+    # The composed seam: PartnerRuntime._ingest_mediavault is what
+    # on_message calls at intake; drive it with a fake self so the
+    # wiring (store from context, owner proof) is proven without
+    # booting the whole runtime.
+    from types import SimpleNamespace
+
+    from nomorals.agents.partner.runtime import PartnerRuntime
+    from nomorals.social.chat.base import MediaRef
+    fake = SimpleNamespace(
+        context=SimpleNamespace(mediavault_store=store),
+        _is_owner_sender=lambda message: False)
+    p = _file(tmp_path, "a.ogg", b"voice")
+    msg = _msg(tmp_path, [MediaRef(path=p, kind="voice")])
+    PartnerRuntime._ingest_mediavault(fake, msg)
+    assert len(store.timeline()) == 1
+    PartnerRuntime._mediavault_note_transcript(
+        fake, msg, "heard words")
+    assert store.timeline()[0]["transcript"] == "heard words"
+    # on_message really calls it at intake (source pin).
+    import inspect
+    src = inspect.getsource(PartnerRuntime.on_message)
+    assert "_ingest_mediavault(message)" in src
+    assert src.index("_record_inbound(message)") < src.index(
+        "_ingest_mediavault(message)")

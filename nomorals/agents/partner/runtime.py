@@ -2124,6 +2124,13 @@ class PartnerRuntime(
         # arrival order, with its original timestamp — before the
         # reply turn is queued. (See _record_inbound.)
         self._record_inbound(message)
+        # MediaVault auto-ingest: inbound media is vaulted at
+        # intake — before command lanes, before vision-off can
+        # drop visual media, before the reply turn — so the
+        # timeline is what actually flowed through the chats.
+        # Failure-isolated like _record_inbound: the vault never
+        # blocks intake. NM_MEDIAVAULT_INGEST=off disables.
+        self._ingest_mediavault(message)
         # Command lanes (wave-3): a slash command never queues
         # behind a group turn, a brain turn, a mission or a
         # scheduler job.  Deterministic commands run on the fast
@@ -2895,6 +2902,42 @@ class PartnerRuntime(
         finally:
             _end_turn_extras()
 
+    def _ingest_mediavault(self, message: ChatMessage) -> None:
+        """Auto-vault inbound media (MediaVault timeline).
+
+        Sender-deleted events ride the same door (meta flag, no
+        media). Owner authorship uses the runtime's own identity
+        proof, so owner media travels and everyone else's starts
+        consent-pending. Never raises."""
+        try:
+            meta = getattr(message, "meta", None)
+            has_media = bool(getattr(message, "media", None))
+            deleted = isinstance(meta, dict) and (
+                meta.get("sender_deleted") is True
+                or meta.get("deleted_for_everyone") is True)
+            if not has_media and not deleted:
+                return
+            from ...social.chat.mediavault import ingest_message
+            store = getattr(self.context, "mediavault_store", None)
+            ingest_message(
+                message, store=store,
+                sender_is_owner=self._is_owner_sender(message))
+        except Exception as exc:  # noqa: BLE001 - vault never blocks
+            record_failure(
+                "runtime.PartnerRuntime._ingest_mediavault", exc)
+
+    def _mediavault_note_transcript(self, message: ChatMessage,
+                                    heard: str) -> None:
+        """Attach finished STT to the vaulted voice entry."""
+        try:
+            from ...social.chat.mediavault import note_transcript_for_message
+            store = getattr(self.context, "mediavault_store", None)
+            note_transcript_for_message(message, heard, store=store)
+        except Exception as exc:  # noqa: BLE001 - best-effort
+            record_failure(
+                "runtime.PartnerRuntime._mediavault_note_transcript",
+                exc)
+
     def _record_inbound(self, message: ChatMessage) -> None:
         """Understand step: persist one inbound message NOW, in
         arrival order, with its ORIGINAL timestamp.
@@ -3465,6 +3508,7 @@ class PartnerRuntime(
                 import dataclasses
 
                 message = dataclasses.replace(message, text=spoken)
+                self._mediavault_note_transcript(message, spoken)
                 _log.info("voice note in %s transcribed to command %r",
                           message.chat.key, spoken[:40])
         # Voice-note ping-pong (inbound): a voice note that isn't a slash
@@ -3481,6 +3525,8 @@ class PartnerRuntime(
                         import dataclasses
 
                         message = dataclasses.replace(message, text=heard)
+                        self._mediavault_note_transcript(
+                            message, heard)
                         message.meta["voice_in"] = True
                         _log.info("voice note in %s heard: %r",
                                   message.chat.key, heard[:60])

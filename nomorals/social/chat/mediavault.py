@@ -30,7 +30,8 @@ sharpens:
 
 Storage: SQLite under the NM_HOME seam (``social/mediavault.db``) +
 vault copies under ``social/mediavault/`` — the voice_notes shape.
-``record_media`` is the programmatic door for bridge/runtime ingest;
+``ingest_message`` auto-vaults inbound media at runtime
+intake; ``record_media`` is the programmatic door;
 ``/mediavault`` is the owner's surface (personal scope). Resend
 delivery rides a ``deliver(path, caption, kind)`` seam the runtime
 binds to the gateway file-send path; without it the reply is an
@@ -55,6 +56,8 @@ __all__ = [
     "MediaVaultStore",
     "VaultRefused",
     "control_mediavault",
+    "ingest_message",
+    "note_transcript_for_message",
     "record_media",
 ]
 
@@ -368,6 +371,34 @@ class MediaVaultStore:
             self._tombstone(dict(row), "expired")
         return len(rows)
 
+    def by_source_ref(self, source_ref: str) -> dict | None:
+        if not source_ref:
+            return None
+        return self._row("source_ref=?", (source_ref,))
+
+    def forget_by_source_ref(self, source_ref: str, *,
+                             kind: str = "document",
+                             chat_key: str = "",
+                             sender: str = "") -> dict:
+        """Sender-deleted event for a platform message: tombstone
+        the vaulted entry, or plant the hard tombstone when the
+        delete beat the download — the later arrival is refused."""
+        entry = self.by_source_ref(source_ref)
+        if entry is not None:
+            if entry["state"] == "live":
+                self._tombstone(entry, "sender-deleted")
+                entry = self.get(entry["id"])
+            return entry
+        now = self._now()
+        return self._insert(
+            kind=kind if kind in KINDS else "document",
+            chat_key=chat_key, sender=sender, caption="",
+            transcript="", vault_path="", sha256="", size=0,
+            duration_s=0.0, source_ref=source_ref,
+            consent="declined", state="tombstone",
+            tombstone_reason="sender-deleted", created_at=now,
+            expires_at=0.0, deleted_at=now)
+
     def resend_plan(self, entry_id: str,
                     target_chat: str = "") -> dict[str, Any]:
         entry = self.get(entry_id)
@@ -413,6 +444,226 @@ def record_media(store: MediaVaultStore | None = None,
     return (store or MediaVaultStore()).record(**fields)
 
 
+# ── inbound auto-ingest ─────────────────────────────────────────
+# The bridge/runtime arrival seam: every inbound ChatMessage with
+# media is vaulted at intake (before vision-off can drop it, before
+# the reply turn), so the timeline is what actually flowed through
+# the owner's chats — not only what someone remembered to /add.
+# Duck-typed on purpose: no base import, no cycle, adapters and
+# tests hand over the same shape. Never raises; every item gets a
+# named outcome (vaulted/deduped/tombstoned/refused/skipped).
+
+_INGEST_KIND = {
+    "image": "photo", "photo": "photo", "video": "video",
+    "video_note": "video", "voice": "voice", "audio": "audio",
+    "document": "document", "sticker": "sticker", "gif": "gif",
+    "animation": "gif",
+}
+
+#: One message never vaults more than this many attachments.
+_INGEST_MAX_ITEMS = 10
+
+
+def _ingest_enabled(meta: dict) -> bool:
+    if meta.get("mediavault_ingest") is False:
+        return False
+    raw = os.environ.get("NM_MEDIAVAULT_INGEST", "").strip().lower()
+    return raw not in ("off", "0", "false", "no")
+
+
+def _ingest_max_bytes() -> int:
+    try:
+        mb = float(os.environ.get("NM_MEDIAVAULT_MAX_MB", "")
+                   or 64)
+    except ValueError:
+        mb = 64.0
+    return max(1, int(mb * 1024 * 1024))
+
+
+def _ingest_kind(media: Any) -> str:
+    if getattr(media, "is_voice", False) or getattr(
+            media, "voice_note", False):
+        return "voice"
+    kind = _INGEST_KIND.get(
+        str(getattr(media, "kind", "") or "").strip().lower())
+    if kind:
+        return kind
+    mime = str(getattr(media, "mime", "") or "").lower()
+    for prefix, mapped in (("image/", "photo"), ("video/", "video"),
+                           ("audio/", "audio")):
+        if mime.startswith(prefix):
+            return mapped
+    return guess_kind(str(getattr(media, "path", "") or ""))
+
+
+def ingest_message(message: Any, *,
+                   store: MediaVaultStore | None = None,
+                   sender_is_owner: bool = False) -> list[dict]:
+    """Vault one inbound message's media. Returns per-item
+    outcomes; stamps ``meta["mediavault_ids"]`` with live entry
+    ids so STT/assistant downstream can find them. Outbound,
+    service/bot and opted-out messages vault nothing."""
+    meta = getattr(message, "meta", None)
+    if not isinstance(meta, dict):
+        meta = {}
+    if not getattr(message, "incoming", False):
+        return []
+    if meta.get("service") or meta.get("sender_is_bot") is True:
+        return []
+    if not _ingest_enabled(meta):
+        return []
+    chat = getattr(message, "chat", None)
+    chat_key = str(getattr(chat, "key", "") or "")
+    sender = str(getattr(message, "sender", "") or "")
+    owner = bool(sender_is_owner or meta.get("is_owner") is True
+                 or meta.get("from_owner") is True
+                 or meta.get("own_message") is True
+                 or meta.get("self_chat") is True)
+    s = store or MediaVaultStore()
+    outcomes: list[dict] = []
+
+    # Sender-deleted event: no media rides it, the ref is the
+    # point. Tombstone (or plant the ban) and stop.
+    if meta.get("sender_deleted") is True or meta.get(
+            "deleted_for_everyone") is True:
+        deleted_id = str(meta.get("deleted_message_id") or "")
+        refs = [f"{chat_key}:{deleted_id}"] if deleted_id else []
+        # Album items carry :<index> suffixes: tombstone the
+        # slots that exist; the base ref alone plants the ban
+        # when the delete beat the download (no tombstone spam).
+        if deleted_id:
+            refs += [ref for i in range(_INGEST_MAX_ITEMS)
+                     if s.by_source_ref(
+                         ref := f"{chat_key}:{deleted_id}:{i}")]
+            if len(refs) > 1 and s.by_source_ref(refs[0]) is None:
+                refs = refs[1:]
+        for ref in refs:
+            try:
+                entry = s.forget_by_source_ref(
+                    ref, chat_key=chat_key, sender=sender)
+                outcomes.append({"status": "tombstoned",
+                                 "id": entry["id"],
+                                 "source_ref": ref})
+            except Exception as exc:  # noqa: BLE001 - named, kept
+                outcomes.append({"status": "skipped",
+                                 "reason": str(exc)[:160],
+                                 "source_ref": ref})
+        return outcomes
+
+    media_items = list(getattr(message, "media", None) or [])
+    if not media_items:
+        return []
+    message_id = str(getattr(message, "message_id", "") or "")
+    text = str(getattr(message, "text", "") or "").strip()
+    transcript = str(meta.get("transcript")
+                     or meta.get("stt_text") or "").strip()
+    max_bytes = _ingest_max_bytes()
+    live_ids: list[str] = []
+    for index, media in enumerate(media_items[:_INGEST_MAX_ITEMS]):
+        kind = _ingest_kind(media)
+        if message_id:
+            source_ref = f"{chat_key}:{message_id}"
+            if len(media_items) > 1:
+                source_ref += f":{index}"
+        else:
+            source_ref = str(getattr(media, "file_id", "") or "")
+        view_once = bool(getattr(media, "view_once", False)
+                         or meta.get("view_once") is True)
+        path = str(getattr(media, "path", "") or "")
+        try:
+            existing = s.by_source_ref(source_ref)
+            if existing is not None:
+                # A live entry dedupes; a tombstone refuses the
+                # arrival (view-once replay reads tombstoned).
+                status = ("deduped" if existing["state"] == "live"
+                          else "tombstoned" if view_once
+                          else "refused")
+                outcomes.append({"status": status,
+                                 "id": existing["id"],
+                                 "source_ref": source_ref})
+                if existing["state"] == "live":
+                    live_ids.append(existing["id"])
+                continue
+            if not view_once:
+                if not path or not os.path.isfile(path):
+                    outcomes.append({
+                        "status": "skipped",
+                        "reason": "no local file at arrival — "
+                                  "nothing vaulted",
+                        "source_ref": source_ref})
+                    continue
+                size = os.path.getsize(path)
+                if size > max_bytes:
+                    outcomes.append({
+                        "status": "skipped",
+                        "reason": f"too large to vault "
+                                  f"({size} bytes > {max_bytes} "
+                                  f"cap, NM_MEDIAVAULT_MAX_MB)",
+                        "source_ref": source_ref})
+                    continue
+            caption = ""
+            if not view_once:
+                caption = text if index == 0 else ""
+                name = str(getattr(media, "name", "") or "")
+                if name and name not in caption:
+                    caption = (caption + " " + name).strip()
+            duration = float(getattr(media, "audio_seconds", 0)
+                             or meta.get("duration_s") or 0)
+            entry = s.record(
+                kind=kind, chat_key=chat_key, sender=sender,
+                sender_is_owner=owner, caption=caption,
+                transcript="" if view_once else transcript,
+                file_path=path if path and os.path.isfile(path)
+                else "",
+                source_ref=source_ref, view_once=view_once,
+                duration_s=duration)
+            if entry["state"] == "tombstone":
+                outcomes.append({"status": "tombstoned",
+                                 "id": entry["id"],
+                                 "source_ref": source_ref})
+            else:
+                outcomes.append({
+                    "status": "deduped" if entry.get("deduped")
+                    else "vaulted",
+                    "id": entry["id"], "source_ref": source_ref})
+                live_ids.append(entry["id"])
+        except VaultRefused as exc:
+            outcomes.append({"status": "refused",
+                             "reason": str(exc)[:200],
+                             "source_ref": source_ref})
+        except Exception as exc:  # noqa: BLE001 - intake never dies
+            outcomes.append({"status": "skipped",
+                             "reason": str(exc)[:160],
+                             "source_ref": source_ref})
+    if live_ids:
+        with contextlib.suppress(Exception):
+            message.meta["mediavault_ids"] = live_ids
+    return outcomes
+
+
+def note_transcript_for_message(
+        message: Any, transcript: str, *,
+        store: MediaVaultStore | None = None) -> int:
+    """STT finished after ingest: attach what was said to the
+    vaulted voice entry so search finds it. Returns entries
+    noted; tombstones and missing ids are skipped in silence."""
+    text = str(transcript or "").strip()
+    meta = getattr(message, "meta", None)
+    ids = meta.get("mediavault_ids") if isinstance(meta, dict) \
+        else None
+    if not text or not ids:
+        return 0
+    s = store or MediaVaultStore()
+    noted = 0
+    for entry_id in ids:
+        try:
+            s.note_transcript(str(entry_id), text)
+            noted += 1
+        except Exception:  # noqa: BLE001 - best-effort attach
+            continue
+    return noted
+
+
 # ── /mediavault surface ─────────────────────────────────────────
 
 def _stamp(ts: float) -> str:
@@ -452,7 +703,10 @@ def _usage() -> str:
         "• Search captions/transcripts: `/mediavault search price`\n"
         "• Vault a file: `/mediavault add <path> [caption]`\n"
         "• Pending consent: `/mediavault consent`\n"
-        "• Vault stats: `/mediavault stats`")
+        "• Vault stats: `/mediavault stats`\n"
+        "Inbound media vaults itself at arrival "
+        "(NM_MEDIAVAULT_INGEST=off stops it); view-once and "
+        "sender-deleted are tombstones only.")
 
 
 def control_mediavault(tail: str = "", context: Any = None, *,
