@@ -5207,6 +5207,110 @@ function favouritesNoteSync(rawHashes, snap) {
   favouritesRender();
   favouritesFlush();
 }
+/* navfocus:start — pure nav-bar focus logic,
+ * node-tested by extraction, identical in both
+ * UIs. The favourites, recents, elsewhere and
+ * presence bars rebuild wholesale on every
+ * transcript sync and on their own flush/beat
+ * settles; only the device-name input kept
+ * focus, and even it lost its selection. A
+ * keyboard user on a favourite link or unpin
+ * button, recents Clear, the Elsewhere link or
+ * Save/Clear name lost focus to the page body
+ * within seconds, every sync. Every focusable
+ * now carries a stable key; a render stashes
+ * the focused key (and input selection) before
+ * wiping and restores it only when the same
+ * control still exists — junk never restores
+ * and a gone control guesses nothing. */
+var NAV_FOCUS_BARS = ["favourites", "recents",
+  "elsewhere", "presence", "breadcrumbs"];
+var NAV_FOCUS_ACTIONS = ["link", "drop", "toggle",
+  "clear", "input", "save", "clear-name"];
+function navFocusKey(bar, action, id) {
+  if (NAV_FOCUS_BARS.indexOf(bar) < 0 ||
+      NAV_FOCUS_ACTIONS.indexOf(action) < 0)
+    return "";
+  if (typeof id !== "string" || id.length > 300 ||
+      id.indexOf("|") >= 0) return "";
+  return bar + "|" + action + "|" + id;
+}
+function navFocusPlan(savedKey, bar, keys) {
+  if (typeof savedKey !== "string" ||
+      !Array.isArray(keys)) return null;
+  var parts = savedKey.split("|");
+  if (parts.length !== 3 || parts[0] !== bar)
+    return null;
+  if (navFocusKey(parts[0], parts[1], parts[2]) !==
+      savedKey) return null;
+  return keys.indexOf(savedKey) >= 0
+    ? savedKey : null;
+}
+function navSelectionPlan(selStart, selEnd, len) {
+  if (typeof selStart !== "number" ||
+      typeof selEnd !== "number" ||
+      typeof len !== "number" ||
+      !isFinite(selStart) || !isFinite(selEnd) ||
+      !isFinite(len) || len < 0) return null;
+  var start = Math.max(0, Math.min(
+    Math.floor(selStart), Math.floor(len)));
+  var end = Math.max(0, Math.min(
+    Math.floor(selEnd), Math.floor(len)));
+  if (start > end) {
+    var swap = start; start = end; end = swap;
+  }
+  return {start: start, end: end};
+}
+/* navfocus:end */
+var navFocusStash = {};
+function navFocusTag(el, bar, action, id) {
+  var key = navFocusKey(bar, action, id);
+  if (key && el && el.setAttribute)
+    el.setAttribute("data-nav-focus", key);
+}
+function navFocusStashBar(bar, nav) {
+  navFocusStash[bar] = null;
+  if (typeof document === "undefined" || !nav)
+    return;
+  var a = document.activeElement;
+  if (!a || !a.getAttribute ||
+      (nav.contains && !nav.contains(a))) return;
+  var key = a.getAttribute("data-nav-focus");
+  if (!key) return;
+  navFocusStash[bar] = {key: key,
+    selStart: typeof a.selectionStart === "number"
+      ? a.selectionStart : null,
+    selEnd: typeof a.selectionEnd === "number"
+      ? a.selectionEnd : null};
+}
+function navFocusRestoreBar(bar, nav) {
+  var stash = navFocusStash[bar];
+  navFocusStash[bar] = null;
+  if (!stash || !nav || nav.hidden ||
+      !nav.querySelectorAll) return;
+  var els = nav.querySelectorAll("[data-nav-focus]");
+  var keys = [];
+  Array.prototype.forEach.call(els, function (el) {
+    keys.push(el.getAttribute("data-nav-focus"));
+  });
+  var plan = navFocusPlan(stash.key, bar, keys);
+  if (!plan) return;
+  Array.prototype.forEach.call(els, function (el) {
+    if (el.getAttribute("data-nav-focus") !== plan ||
+        !el.focus) return;
+    try { el.focus({preventScroll: true}); }
+    catch (e) { el.focus(); }
+    var sel = navSelectionPlan(stash.selStart,
+      stash.selEnd,
+      typeof el.value === "string"
+        ? el.value.length : -1);
+    if (sel && el.setSelectionRange) {
+      try {
+        el.setSelectionRange(sel.start, sel.end);
+      } catch (e) { /* focus kept regardless */ }
+    }
+  });
+}
 function favouritesRender() {
   if (typeof document === "undefined" ||
       typeof location === "undefined") return;
@@ -5219,6 +5323,7 @@ function favouritesRender() {
   });
   var full = !pinned &&
     list.all.length >= FAVOURITES_CAP;
+  navFocusStashBar("favourites", nav);
   nav.textContent = "";
   var title = document.createElement("span");
   title.className = "favourite-title";
@@ -5241,6 +5346,7 @@ function favouritesRender() {
   toggle.addEventListener("click", function () {
     favouritesToggle(location.hash || "");
   });
+  navFocusTag(toggle, "favourites", "toggle", "");
   nav.appendChild(toggle);
   if (full) {
     var note = document.createElement("span");
@@ -5256,6 +5362,7 @@ function favouritesRender() {
     nav.appendChild(err);
   }
   nav.hidden = false;
+  navFocusRestoreBar("favourites", nav);
 }
 function favouritesEntry(nav, entry, current,
     localOnly) {
@@ -5273,6 +5380,8 @@ function favouritesEntry(nav, entry, current,
     a.href = entry.hash;
     a.textContent = label;
     a.title = "Go to " + entry.label;
+    navFocusTag(a, "favourites", "link",
+      entry.hash);
     nav.appendChild(a);
   }
   var drop = document.createElement("button");
@@ -5285,6 +5394,8 @@ function favouritesEntry(nav, entry, current,
   drop.addEventListener("click", function () {
     favouritesToggle(entry.hash);
   });
+  navFocusTag(drop, "favourites", "drop",
+    entry.hash);
   nav.appendChild(drop);
 }
 var RECENTS_KEY = "devon.web.recents.v1";
@@ -5399,6 +5510,7 @@ function recentsRender() {
   var current = recentEntry(location.hash || "");
   var list = recentsList();
   favouritesWrite(RECENTS_KEY, list);
+  navFocusStashBar("recents", nav);
   nav.textContent = "";
   var title = document.createElement("span");
   title.className = "recent-title";
@@ -5418,6 +5530,8 @@ function recentsRender() {
       a.href = entry.hash;
       a.textContent = entry.label;
       a.title = "Go to " + entry.label;
+      navFocusTag(a, "recents", "link",
+        entry.hash);
       nav.appendChild(a);
     }
   });
@@ -5427,6 +5541,7 @@ function recentsRender() {
   clear.textContent = "Clear";
   clear.title = recentsNoteText();
   clear.addEventListener("click", recentsClear);
+  navFocusTag(clear, "recents", "clear", "");
   nav.appendChild(clear);
   if (recentsSyncError) {
     var err = document.createElement("span");
@@ -5435,6 +5550,7 @@ function recentsRender() {
     nav.appendChild(err);
   }
   nav.hidden = list.length < 2 && !recentsSyncError;
+  navFocusRestoreBar("recents", nav);
   if (typeof placeVisibilitySync === "function") {
     placeVisibilitySync();
   }
@@ -5574,6 +5690,7 @@ function placeRender() {
   var other = elsewherePlace(placeSynced,
     placeDevice(), location.hash || "",
     Date.now() / 1000, presenceSynced);
+  navFocusStashBar("elsewhere", nav);
   nav.textContent = "";
   if (!other && !placeSyncError) {
     nav.hidden = true;
@@ -5594,6 +5711,8 @@ function placeRender() {
       other.age;
     a.title = "Open " + other.label +
       " here — " + placeVisibilityNoteText();
+    navFocusTag(a, "elsewhere", "link",
+      other.hash);
     nav.appendChild(a);
   }
   if (placeSyncError) {
@@ -5603,6 +5722,7 @@ function placeRender() {
     nav.appendChild(err);
   }
   nav.hidden = false;
+  navFocusRestoreBar("elsewhere", nav);
 }
 var presencePost = null;
 var presenceSynced = undefined;
@@ -5620,8 +5740,7 @@ function presenceRender() {
   var prior = document.getElementById(
     "devicename");
   var typed = prior ? prior.value : null;
-  var focused = prior &&
-    document.activeElement === prior;
+  navFocusStashBar("presence", nav);
   nav.textContent = "";
   if (presenceSynced === undefined &&
       !presenceSyncError) {
@@ -5654,6 +5773,7 @@ function presenceRender() {
     "Name this device");
   input.value = typed !== null ? typed
     : deviceLabel();
+  navFocusTag(input, "presence", "input", "");
   nav.appendChild(input);
   var save = document.createElement("button");
   save.type = "button";
@@ -5677,6 +5797,7 @@ function presenceRender() {
     presenceBeat();
     presenceRender();
   });
+  navFocusTag(save, "presence", "save", "");
   nav.appendChild(save);
   if (deviceLabel()) {
     var clear = document.createElement("button");
@@ -5692,6 +5813,8 @@ function presenceRender() {
       presenceBeat();
       presenceRender();
     });
+    navFocusTag(clear, "presence", "clear-name",
+      "");
     nav.appendChild(clear);
   }
   if (presenceNameError) {
@@ -5701,11 +5824,7 @@ function presenceRender() {
     nav.appendChild(nameErr);
   }
   nav.hidden = false;
-  if (focused) {
-    input.focus();
-    input.setSelectionRange(input.value.length,
-      input.value.length);
-  }
+  navFocusRestoreBar("presence", nav);
 }
 function presenceBeat() {
   /* Heartbeat piggybacks transcript sync:
@@ -7199,6 +7318,7 @@ function breadcrumbRender() {
   var nav = document.getElementById("breadcrumbs");
   if (!nav) return;
   var trail = breadcrumbTrail(location.hash || "");
+  navFocusStashBar("breadcrumbs", nav);
   nav.textContent = "";
   trail.forEach(function (crumb, i) {
     if (i) {
@@ -7220,10 +7340,13 @@ function breadcrumbRender() {
       a.href = crumb.hash;
       a.textContent = crumb.label;
       a.title = "Go back up to " + crumb.label;
+      navFocusTag(a, "breadcrumbs", "link",
+        crumb.hash);
       nav.appendChild(a);
     }
   });
   nav.hidden = trail.length < 2;
+  navFocusRestoreBar("breadcrumbs", nav);
   recentsRender();
   favouritesRender();
 }
