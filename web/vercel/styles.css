@@ -749,6 +749,36 @@ h6.chat-rich-heading { font-size: 1.02em; }
 .textsize .btn { padding: 6px 10px; }
 .textsize .btn:disabled { opacity: 0.4; cursor: default; }
 
+/* Touch targets: message actions, panel rows,
+ * favourite pin/drop, breadcrumb/recent links and
+ * emoji cells were mouse-sized (~24-36px tall), so
+ * on a phone a near-miss tapped the neighbouring
+ * action. On coarse pointers only, floor every
+ * control at 44px and reflow the emoji grid to
+ * 44px cells; mouse rendering and inline links
+ * inside message text are untouched. */
+@media (pointer: coarse) {
+  button { min-height: 44px; min-width: 44px; }
+  select, textarea,
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]) {
+    min-height: 44px; }
+  .nav-link, .breadcrumb-link, .recent-link,
+  .favourite-link, .chat-media-download, .chat-lightbox-btn {
+    display: inline-flex; align-items: center;
+    justify-content: center;
+    min-height: 44px; min-width: 44px; }
+  label:has(> input[type="checkbox"]),
+  label:has(> input[type="radio"]) {
+    display: inline-flex; align-items: center;
+    gap: 8px; min-height: 44px; }
+  input[type="checkbox"], input[type="radio"] {
+    width: 24px; height: 24px; flex: none; }
+  audio { min-height: 44px; }
+  .chat-emoji-grid {
+    grid-template-columns:
+      repeat(auto-fill, minmax(44px, 1fr)); }
+}
+
 /* Forced colors (Windows High Contrast): author
  * backgrounds are stripped, so states shown by
  * background alone would vanish -- search marks,

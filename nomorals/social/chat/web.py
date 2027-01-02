@@ -657,6 +657,26 @@ button.audiospeedbtn{background:none;border:1px solid var(--line);color:var(--mu
 .favourite-toggle:hover,.favourite-toggle:focus-visible,.favourite-drop:hover,.favourite-drop:focus-visible{color:var(--text);text-decoration:underline}
 .favourite-toggle:disabled{cursor:default;opacity:.6;text-decoration:none}
 .favourite-full{color:var(--muted)}
+/* Touch targets: message actions, panel rows,
+favourite pin/drop, breadcrumb/recent links and
+emoji cells were mouse-sized (~24-36px tall), so
+on a phone a near-miss tapped the neighbouring
+action. On coarse pointers only, floor every
+control at 44px and reflow the emoji grid to
+44px cells; mouse rendering and inline links
+inside message text are untouched. */
+@media (pointer: coarse) {
+button{min-height:44px;min-width:44px}
+select,textarea,
+input:not([type=checkbox]):not([type=radio]):not([type=file]){min-height:44px}
+.breadcrumb-link,.recent-link,.favourite-link,
+.lightboxbtn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px}
+label:has(>input[type=checkbox]),
+label:has(>input[type=radio]){display:inline-flex;align-items:center;gap:8px;min-height:44px}
+input[type=checkbox],input[type=radio]{width:24px;height:24px;flex:none}
+audio{min-height:44px}
+#emojigrid{grid-template-columns:repeat(auto-fill,minmax(44px,1fr))}
+}
 @media (forced-colors: active){
 mark.searchmark{background:Highlight;color:HighlightText}
 .slashitem.active{background:Highlight;color:HighlightText}
