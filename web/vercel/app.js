@@ -2672,6 +2672,29 @@ function charCapPlan(text) {
       charCapNum(CHAR_CAP - n) + " left." };
 }
 /* charcap:end */
+/* inlinevideo:start - pure inline-video logic,
+ * node-tested by extraction, identical in both
+ * UIs. No video player carried playsinline, so on
+ * iPhone Safari tapping Play hijacked inline chat
+ * video and the video panel into the fullscreen
+ * native player, losing the conversation around
+ * them. markInlineVideo sets the playsInline
+ * property and the playsinline attribute (older
+ * iOS reads the attribute, newer the property) on
+ * a real video element; junk, audio and missing
+ * setters never throw and never mark. */
+function markInlineVideo(player) {
+  try {
+    if (!player || typeof player !== "object" ||
+        player.tagName !== "VIDEO") return false;
+    player.playsInline = true;
+    if (typeof player.setAttribute === "function") {
+      player.setAttribute("playsinline", "");
+    }
+    return true;
+  } catch (e) { return false; }
+}
+/* inlinevideo:end */
 /* oneplay:start - pure one-player logic,
  * node-tested by extraction, identical in both
  * UIs. Neither UI paused other media when a player
@@ -18750,6 +18773,7 @@ function panelCacheLive(id,entries,floor){
           node.setAttribute("aria-label", mediaLabel);
           node.controls = true;
           node.preload = "metadata";
+          markInlineVideo(node);
         } else {
           node = el("a", "chat-media-download",
             "Download " + name);
@@ -23122,6 +23146,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var player = document.createElement("video");
       player.controls = true;
       player.preload = "none";
+      markInlineVideo(player);
       player.style.maxWidth = "100%";
       var play = document.createElement("button");
       play.type = "button";

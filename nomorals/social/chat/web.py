@@ -2887,6 +2887,29 @@ function charCapPlan(text) {
       charCapNum(CHAR_CAP - n) + " left." };
 }
 /* charcap:end */
+/* inlinevideo:start - pure inline-video logic,
+ * node-tested by extraction, identical in both
+ * UIs. No video player carried playsinline, so on
+ * iPhone Safari tapping Play hijacked inline chat
+ * video and the video panel into the fullscreen
+ * native player, losing the conversation around
+ * them. markInlineVideo sets the playsInline
+ * property and the playsinline attribute (older
+ * iOS reads the attribute, newer the property) on
+ * a real video element; junk, audio and missing
+ * setters never throw and never mark. */
+function markInlineVideo(player) {
+  try {
+    if (!player || typeof player !== "object" ||
+        player.tagName !== "VIDEO") return false;
+    player.playsInline = true;
+    if (typeof player.setAttribute === "function") {
+      player.setAttribute("playsinline", "");
+    }
+    return true;
+  } catch (e) { return false; }
+}
+/* inlinevideo:end */
 /* oneplay:start - pure one-player logic,
  * node-tested by extraction, identical in both
  * UIs. Neither UI paused other media when a player
@@ -17936,7 +17959,7 @@ else if(m.kind==="video"){node=document.createElement("video");
 if(node.setAttribute){node.setAttribute("data-inline-player",
 inlinePlayerKey(String(m.id),m.kind));
 node.setAttribute("aria-label",mediaLabel);}
-node.controls=true;node.preload="metadata";}
+node.controls=true;node.preload="metadata";markInlineVideo(node);}
 else{node=document.createElement("a");
 node.className="mediadownload";
 if(node.setAttribute)node.setAttribute("aria-label","Download "+mediaLabel);
@@ -19068,7 +19091,7 @@ div.appendChild(label);
 var state=document.createElement("span");
 state.textContent=videoPlayStateLabel("idle");
 var player=document.createElement("video");
-player.controls=true;player.preload="none";
+player.controls=true;player.preload="none";markInlineVideo(player);
 player.style.maxWidth="100%";
 var play=document.createElement("button");
 play.type="button";play.textContent="Play";
