@@ -17254,7 +17254,13 @@ function extractEntryLinks(text) {
         var pimg = safeRichHref(
           decodeRichEntities(plinked.src));
         if (pdest) add(pdest, plinked.alt);
-        else if (pimg && /^https:/i.test(pimg)) {
+        else if (typeof richAnchorTarget ===
+            "function" && richAnchorTarget(
+              decodeRichEntities(plinked.href))) {
+          /* In-message jump: lists nothing, exactly
+           * as a plain anchor; the image file was
+           * never offered as a link. */
+        } else if (pimg && /^https:/i.test(pimg)) {
           add(pimg, plinked.alt);
         }
         linkedOut += " ";
@@ -17276,7 +17282,13 @@ function extractEntryLinks(text) {
           ? richAngleDest(angleSrc || src)
           : (angleSrc || src)));
       if (dest) add(dest, alt);
-      else if (img && /^https:/i.test(img)) {
+      else if (typeof richAnchorTarget === "function" &&
+          richAnchorTarget(decodeRichEntities(
+            typeof richAngleDest === "function"
+              ? richAngleDest(angleHref || href)
+              : (angleHref || href)))) {
+        /* In-message jump lists nothing. */
+      } else if (img && /^https:/i.test(img)) {
         add(img, alt);
       }
       return " ";
@@ -17311,7 +17323,9 @@ function extractEntryLinks(text) {
               .replace(/\s+/g, " ").trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2") ||
               mail[1] });
         }
-      } else if (img) {
+      } else if (img && !(typeof richAnchorTarget ===
+          "function" &&
+          richAnchorTarget(attrs.href || ""))) {
         var src = safeRichHref(
           richHtmlAttrs(img[1]).src || "");
         if (src && /^https:/i.test(src)) {
@@ -20477,6 +20491,14 @@ function richInlineTokens(text, allowLinks) {
           ? richRelativeHref(
               decodeRichEntities(linked.href))
           : "");
+      /* An in-message anchor destination
+       * ([![chart](img)](#results)) rides the token
+       * exactly as a plain contents jump does; it
+       * used to drop silently, leaving the image
+       * opening its own file. */
+      var linkedAnchor = linkedHref ? ""
+        : richAnchorTarget(
+            decodeRichEntities(linked.href));
       var linkedAlt =(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]$/u.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*(?:\u200D[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*)*))(?:[\u200C\u200D])?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+|[\u200C\r]+)$/u,function(m){return m.length>1&&/\u200C+$/.test(m)&&!/^[\u200C\r]+$/.test(m)&&!/^[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+\u200C+$/u.test(m)&&!/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\u200C+$/,""):""}):c})(decodeRichEntities(linked.alt)
         .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
       var linkedTitle =(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]$/u.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*(?:\u200D[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*)*))(?:[\u200C\u200D])?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+|[\u200C\r]+)$/u,function(m){return m.length>1&&/\u200C+$/.test(m)&&!/^[\u200C\r]+$/.test(m)&&!/^[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+\u200C+$/u.test(m)&&!/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\u200C+$/,""):""}):c})(decodeRichEntities(
@@ -20490,20 +20512,27 @@ function richInlineTokens(text, allowLinks) {
           richMaskEscapes(linkedTitle), "Spoiler"))));
       flush();
       if (linkedSrc && /^https:/i.test(linkedSrc) &&
-          linkedHref) {
+          (linkedHref || linkedAnchor)) {
         var linkedTok = { type: "linked-image",
-          href: linkedHref, src: linkedSrc,
-          alt: linkedAlt };
+          href: linkedHref || ("#" + linkedAnchor),
+          src: linkedSrc, alt: linkedAlt };
+        if (linkedAnchor) {
+          linkedTok.target = linkedAnchor;
+        }
         if (linkedTitle) linkedTok.title = linkedTitle;
         out.push(linkedTok);
-      } else if (linkedHref) {
+      } else if (linkedHref || linkedAnchor) {
         /* Image half not https-loadable (http, relative,
-         * data:): the destination link stands alone,
-         * labelled with the alt text. */
-        var degradeTok = { type: "link",
-          href: linkedHref,
-          children: [{ type: "text",
-            text: linkedAlt || "Image" }] };
+         * data:): the destination stands alone,
+         * labelled with the alt text -- an anchor
+         * destination as a contents jump. */
+        var degradeTok = linkedAnchor
+          ? { type: "anchor", target: linkedAnchor,
+              children: [{ type: "text",
+                text: linkedAlt || "Image" }] }
+          : { type: "link", href: linkedHref,
+              children: [{ type: "text",
+                text: linkedAlt || "Image" }] };
         if (linkedTitle) degradeTok.title = linkedTitle;
         out.push(degradeTok);
       } else if (linkedSrc &&
@@ -20667,18 +20696,25 @@ function richInlineTokens(text, allowLinks) {
         var wrapAttrs = richHtmlAttrs(wrappedImg[1]);
         var wrapSrc = safeRichHref(wrapAttrs.src || "");
         var wrapAlt = richHtmlCap(wrapAttrs.alt);
-        if (allowLinks && htmlHref && wrapSrc &&
-            /^https:/i.test(wrapSrc)) {
+        if (allowLinks && (htmlHref || htmlAnchor) &&
+            wrapSrc && /^https:/i.test(wrapSrc)) {
           var wrapTok = { type: "linked-image",
-            href: htmlHref, src: wrapSrc,
-            alt: wrapAlt };
+            href: htmlHref || ("#" + htmlAnchor),
+            src: wrapSrc, alt: wrapAlt };
+          if (!htmlHref && htmlAnchor) {
+            wrapTok.target = htmlAnchor;
+          }
           if (htmlTitle) wrapTok.title = htmlTitle;
           out.push(wrapTok);
-        } else if (allowLinks && htmlHref) {
-          var wrapLink = { type: "link",
-            href: htmlHref,
-            children: [{ type: "text",
-              text: wrapAlt || "Image" }] };
+        } else if (allowLinks &&
+            (htmlHref || htmlAnchor)) {
+          var wrapLink = htmlHref
+            ? { type: "link", href: htmlHref,
+                children: [{ type: "text",
+                  text: wrapAlt || "Image" }] }
+            : { type: "anchor", target: htmlAnchor,
+                children: [{ type: "text",
+                  text: wrapAlt || "Image" }] };
           if (htmlTitle) wrapLink.title = htmlTitle;
           out.push(wrapLink);
         } else if (allowLinks) {
@@ -22673,13 +22709,43 @@ function appendRichInline(parent, tokens, prefix, codeClass,
         (host ? " (" + host + ")" : "");
       load.setAttribute("aria-label", load.textContent +
         ". Nothing was fetched yet." +
-        (destHost ? " After loading, tapping the image" +
-          " opens " + destHost + "." : ""));
+        (t.target ? " After loading, tapping the image" +
+            " jumps to section " + t.target + "."
+          : destHost ? " After loading, tapping the" +
+            " image opens " + destHost + "." : ""));
       load.addEventListener("click", function () {
-        var wrap = document.createElement("a");
+        var wrap = document.createElement(
+          t.target ? "button" : "a");
         wrap.className = prefix + "image-open";
-        wrap.href = t.href; wrap.target = "_blank";
-        wrap.rel = "noopener noreferrer";
+        if (t.target) {
+          /* In-message jump, exactly as a plain
+           * anchor: namespaced heading id, details
+           * opened, router hash untouched. */
+          wrap.type = "button";
+          wrap.setAttribute("aria-label",
+            "Jump to section " + t.target);
+          if (t.title) wrap.title = t.title;
+          if (fnCtx) {
+            wrap.addEventListener("click", function () {
+              var dest = document.getElementById(
+                fnCtx.id + "-h-" + t.target);
+              if (!dest) return;
+              var up = dest.parentNode;
+              while (up) {
+                if (String(up.tagName || up.tag || "")
+                    .toLowerCase() === "details") {
+                  up.open = true;
+                }
+                up = up.parentNode;
+              }
+              dest.scrollIntoView({ block: "center" });
+              dest.focus({ preventScroll: true });
+            });
+          }
+        } else {
+          wrap.href = t.href; wrap.target = "_blank";
+          wrap.rel = "noopener noreferrer";
+        }
         var img = document.createElement("img");
         img.className = prefix + "image";
         img.alt = t.alt || "";
