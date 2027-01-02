@@ -2449,9 +2449,9 @@ function readAloudSpeechText(raw) {
         ? String(href[1] || href[2] || "").trim() : "";
       return (typeof richBareDest === "function"
           ? richBareDest(dest) : dest)
-        .replace(/^(https?:\/\/)[^\/@\s]*@/i, "$1")
-        .replace(/^https?:\/\//i, "")
-        .replace(/^mailto:/i, "")
+        .replace(/^((?:https?|ftp):\/\/)[^\/@\s]*@/i, "$1")
+        .replace(/^(?:https?|ftp):\/\//i, "")
+        .replace(/^(?:mailto|tel|sms):/i, "")
         .replace(/^#/, "")
         .replace(/^(?:javascript|data|vbscript):[\s\S]*$/i,
           "");
@@ -2498,10 +2498,10 @@ function readAloudSpeechText(raw) {
           : slab.label.trim() ? slab.label
           : (sdest.title.trim() ||
             sdest.href.trim()
-              .replace(/^(https?:\/\/)[^\/@\s]*@/i,
+              .replace(/^((?:https?|ftp):\/\/)[^\/@\s]*@/i,
                 "$1")
-              .replace(/^https?:\/\//i, "")
-              .replace(/^mailto:/i, "")
+              .replace(/^(?:https?|ftp):\/\//i, "")
+              .replace(/^(?:mailto|tel|sms):/i, "")
               .replace(/^#/, "")
               .replace(/^(?:javascript|data|vbscript):[\s\S]*$/i,
                 ""));
@@ -2553,9 +2553,13 @@ function readAloudSpeechText(raw) {
     });
   text = text.replace(/<mailto:([^\s<>]+)>/gi, " $1 ");
   text = text.replace(
+    /<(?:tel|sms):(\+?[0-9][0-9().\-*]{2,31})(?:\?[^\s<>]*)?>/gi,
+    " $1 ");
+  text = text.replace(
     /<([A-Za-z0-9._%+-]+@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>/gu,
     " $1 ");
-  text = text.replace(/https?:\/\/[^\s)]+/g, "link");
+  text = text.replace(
+    /(?:https?|ftp):\/\/[^\s)]+/g, "link");
   text = text.replace(/``([\s\S]*?)``/g, "$1");
   text = text.replace(/`([^`]+)`/g, "$1");
   text = text.replace(/<[^>]+>/g, " ");
@@ -17163,7 +17167,9 @@ function extractEntryLinks(text) {
           ? span.slice(run, span.length - run)
           : span;
       });
-    out.push({ href: safe, label: words || safe });
+    out.push({ href: safe,
+      label: words ||
+        safe.replace(/^(?:tel|sms):/i, "") });
   }
   function addMail(address, label) {
     var mailHref = "mailto:" + address;
@@ -17275,7 +17281,8 @@ function extractEntryLinks(text) {
         ? /^mailto:([A-Za-z0-9._%+-]+@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})$/iu
             .exec(mdest.href.trim()) : null;
       if (mlab && mdest &&
-          (/^https?:\/\//i.test(mdest.href) || mmail)) {
+          (/^(?:https?|ftp):\/\//i.test(mdest.href) ||
+           /^(?:tel|sms):/i.test(mdest.href) || mmail)) {
         if (mmail) {
           addMail(mmail[1], mlab.label.trim()
             ? mlab.label
@@ -17301,7 +17308,7 @@ function extractEntryLinks(text) {
     });
   }
   masked = masked.replace(
-    /<((?:https?:\/\/)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+)>|<mailto:([A-Za-z0-9._%+-]+)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>/giu,
+    /<((?:(?:https?|ftp):\/\/|(?:tel|sms):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+)>|<mailto:([A-Za-z0-9._%+-]+)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>/giu,
     function (whole, dest, local, domain) {
       if (dest) {
         var safeAngle = safeRichHref(
@@ -17313,7 +17320,7 @@ function extractEntryLinks(text) {
       }
       return " ";
     });
-  var bare = /https?:\/\/[^\s<>"']+/gi;
+  var bare = /(?:https?|ftp):\/\/[^\s<>"']+/gi;
   while ((m = bare.exec(masked)) !== null) {
     var url = m[0];
     while (url && ".,;:!?".indexOf(url[url.length - 1]) !== -1 &&
@@ -18631,7 +18638,7 @@ function richEscapedConstructAt(s, i) {
         "][" + m[2] + "]" };
   }
   if ((m = rest.match(
-      /^\\<((?:https?:\/\/|mailto:)(?:\\.|[^<>\s\\]){1,500})\\?>/i))) {
+      /^\\<((?:(?:https?|ftp):\/\/|mailto:|tel:|sms:)(?:\\.|[^<>\s\\]){1,500})\\?>/i))) {
     return { length: m[0].length, image: false,
       label: richUnescapePunct(m[1]), autolink: true,
       text: "<" + richUnescapePunct(m[1]) + ">" };
@@ -18671,7 +18678,15 @@ function safeRichHref(raw) {
   if (typeof richBareDest === "function") {
     s = richBareDest(s);
   }
-  if (!/^https?:\/\/[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*(?::[0-9]{1,5})?(?:[/?#][^\s<>"'\\]*)?$/iu
+  var phone = s.match(
+    /^(tel|sms):(\+?[0-9](?:[0-9().\-*]|%20| ){2,40})(\?[A-Za-z0-9=&%+._~-]*)?$/i);
+  if (phone &&
+      (phone[1].toLowerCase() === "sms" || !phone[3])) {
+    return phone[1].toLowerCase() + ":" +
+      phone[2].replace(/%20| /g, "") +
+      (phone[3] || "");
+  }
+  if (!/^(?:https?|ftp):\/\/[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*(?::[0-9]{1,5})?(?:[/?#][^\s<>"'\\]*)?$/iu
       .test(s)) return "";
   if (s.indexOf("..") !== -1 &&
       s.split("/")[2].indexOf("..") !== -1) return "";
@@ -20211,7 +20226,7 @@ function richInlineTokens(text, allowLinks) {
         if (mailDest) href = "mailto:" + mailDest[1];
       }
       if (!href && !anchor &&
-          /^https?:\/\/[^\s\/]*@/i.test(
+          /^(?:https?|ftp):\/\/[^\s\/]*@/i.test(
             decodeRichEntities(linkDest.href))) {
         buf += s.slice(i, i + linkLab.length +
           linkDest.length);
@@ -20251,7 +20266,7 @@ function richInlineTokens(text, allowLinks) {
           linkTok.children = [{ type: "text",
             text: linkTitle || richHtmlCap(anchor
               ? "#" + anchor
-              : href.replace(/^mailto:/i, "")) }];
+              : href.replace(/^(?:mailto|tel|sms):/i, "")) }];
         }
         out.push(linkTok);
         i += linkLab.length + linkDest.length; continue;
@@ -20329,7 +20344,10 @@ function richInlineTokens(text, allowLinks) {
               children: m[2].trim()
                 ? richInlineTokens(m[2], false)
                 : [{ type: "text",
-                    text: htmlHref || htmlMail[1] }] };
+                    text: htmlHref
+                      ? htmlHref.replace(
+                          /^(?:tel|sms):/i, "")
+                      : htmlMail[1] }] };
         if (htmlTitle) htmlTok.title = htmlTitle;
         out.push(htmlTok);
       } else {
@@ -20377,7 +20395,7 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (allowLinks &&
-        (m = rest.match(/^<((?:https?:\/\/)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+)>/i))) {
+        (m = rest.match(/^<((?:(?:https?|ftp):\/\/|(?:tel|sms):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+)>/i))) {
       var angle = safeRichHref(
         decodeRichEntities(m[1]));
       if (angle) {
@@ -20386,7 +20404,7 @@ function richInlineTokens(text, allowLinks) {
           children: [{ type: "text", text: angle }] });
         i += m[0].length; continue;
       }
-      if (/^https?:\/\/[^\s\/]*@/i.test(
+      if (/^(?:https?|ftp):\/\/[^\s\/]*@/i.test(
             richBareDest(decodeRichEntities(m[1])))) {
         /* Credentialed angle autolink: literal
          * whole, never an email link minted from
@@ -20406,7 +20424,7 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (allowLinks &&
-        (m = rest.match(/^https?:\/\/[^\s<>"']+/i))) {
+        (m = rest.match(/^(?:https?|ftp):\/\/[^\s<>"']+/i))) {
       var url = m[0];
       while (url && ".,;:!?".indexOf(url[url.length - 1]) !== -1 &&
           !/&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);$/
@@ -20644,7 +20662,7 @@ function richTableAtomicAt(s, i) {
           /^<(strong|b|em|i|s|del|strike|mark|u|sub|sup|kbd|small|span|code)\b[^<>]*>[\s\S]{0,1000}?<\/\1\s*>/i))) {
       if (m[0].indexOf("\n") === -1) return m[0].length;
     }
-    if ((m = rest.match(/^<((?:https?:\/\/)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+)>/i)) &&
+    if ((m = rest.match(/^<((?:(?:https?|ftp):\/\/|(?:tel|sms):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+)>/i)) &&
         safeRichHref(decodeRichEntities(m[1]))) {
       return m[0].length;
     }
@@ -21300,7 +21318,7 @@ function extractRichAbbrevs(text, keepMarkers) {
     /* Destinations, addresses and tags are not prose:
      * a term inside them must not rewrite the href
      * or attribute it sits in. */
-    var protect = /(\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|<https?:\/\/(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+>|https?:\/\/[^\s<>"']+|<[A-Za-z\/][^<>\n]*>)/g;
+    var protect = /(\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|<(?:(?:https?|ftp):\/\/|(?:tel|sms):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\])+>|(?:https?|ftp):\/\/[^\s<>"']+|<[A-Za-z\/][^<>\n]*>)/g;
     var out = "", last = 0, pm;
     while ((pm = protect.exec(masked)) !== null) {
       out += scanPlain(masked.slice(last, pm.index));
@@ -22287,7 +22305,8 @@ function appendRichInline(parent, tokens, prefix, codeClass,
       a.className = prefix + "link";
       a.href = t.href;
       if (t.title) a.title = t.title;
-      if (String(t.href).indexOf("mailto:") !== 0) {
+      if (!/^mailto:|^tel:|^sms:/i
+          .test(String(t.href))) {
         a.target = "_blank";
         a.rel = "noopener noreferrer";
       }

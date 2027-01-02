@@ -137,7 +137,8 @@ console.log(JSON.stringify(out));
             self.assertTrue(
                 re.search(
                     r"indexOf\(\"mailto:\"\)|"
-                    r"startsWith\(\"mailto:\"\)|/\^mailto:/",
+                    r"startsWith\(\"mailto:\"\)|"
+                    r"/\^mailto:[/|]",
                     source),
                 "mailto no-blank-tab guard missing")
 
