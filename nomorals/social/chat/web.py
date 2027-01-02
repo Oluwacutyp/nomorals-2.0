@@ -25696,8 +25696,10 @@ class WebAdapter(ChatAdapter):
                     self._heal_place_identity_locked()
                 quote_healed = \
                     self._heal_pending_quote_identity_locked()
+                mark_healed = \
+                    self._heal_mark_identity_locked()
                 if preview_healed or place_healed or \
-                        quote_healed:
+                        quote_healed or mark_healed:
                     self._persist_transcript_locked()
         if self.media_dir:
             with self._lock:
@@ -29305,6 +29307,40 @@ class WebAdapter(ChatAdapter):
                 scheduled_changed = True
         if scheduled_changed:
             self._persist_scheduled_locked()
+        return changed
+
+    def _heal_mark_identity_locked(self) -> bool:
+        """Drop persisted marks naming a squat identity.
+
+        Pins / saved items / reactions persisted before
+        the mark identity law (or by a corrupt store)
+        could name a future ``t-<seq>`` or a send id;
+        loading them would let the real entry recorded
+        later under that id inherit a pin, a saved slot
+        and a reaction nobody chose, and squat rows
+        would fill the bounded caps. A retained or
+        aged-out mark is honest and stands. Returns
+        True when a row dropped. Lock held.
+        """
+        pins = [
+            r for r in self._pins
+            if not self._quote_identity_refusal_locked(
+                str(r.get("id") or ""))]
+        saved = [
+            r for r in self._saved
+            if not self._quote_identity_refusal_locked(
+                str(r.get("id") or ""))]
+        reactions = [
+            r for r in self._reactions
+            if not self._quote_identity_refusal_locked(
+                str(r.get("id") or ""))]
+        changed = (
+            len(pins) != len(self._pins)
+            or len(saved) != len(self._saved)
+            or len(reactions) != len(self._reactions))
+        self._pins = pins
+        self._saved = saved
+        self._reactions = reactions
         return changed
 
     def _place_identity_refusal_locked(
