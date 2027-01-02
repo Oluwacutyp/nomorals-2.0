@@ -10837,13 +10837,22 @@ function cleanOutbox(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanOutboxItem(entry);
-    if (item && !seen[item.client_id] &&
-        out.length < OUTBOX_MAX_ITEMS) {
+    if (item && !seen[item.client_id]) {
       seen[item.client_id] = true;
       out.push(item);
     }
   });
-  return out;
+  /* Earliest queued first, like the synced
+   * preview, before the cap: a shuffled
+   * persisted queue must never evict its
+   * head, the send that retries first. */
+  out.sort(function (a, b) {
+    return ((a.queued_ts || 0) -
+      (b.queued_ts || 0)) ||
+      (a.client_id < b.client_id ? -1 :
+        a.client_id > b.client_id ? 1 : 0);
+  });
+  return out.slice(0, OUTBOX_MAX_ITEMS);
 }
 function outboxBytes(items) {
   try { return JSON.stringify(items).length; }
@@ -11316,17 +11325,23 @@ function cleanSyncedOutbox(raw) {
 }
 function cleanOutboxCancelled(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = Object.create(null);
+  var out = [];
   raw.forEach(function (id) {
     if (typeof id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
-        !/^t-[1-9]\d*$/.test(id) &&
-        !seen[id] && out.length < 500) {
-      seen[id] = true;
+        !/^t-[1-9]\d*$/.test(id)) {
+      /* Newest tombstone last, like the server
+       * register append: a repeat keeps only
+       * its last place, and the cap keeps the
+       * newest 500, never evicting the latest
+       * cancel behind ancient rows. */
+      out = out.filter(function (kept) {
+        return kept !== id;
+      });
       out.push(id);
     }
   });
-  return out;
+  return out.slice(-500);
 }
 function outboxMetadata(item, device) {
   var clean = cleanOutboxItem(item);
@@ -11654,16 +11669,20 @@ function cleanSyncedUndelivered(raw) {
 }
 function cleanUndeliveredResolved(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = Object.create(null);
+  var out = [];
   raw.forEach(function (id) {
     if (typeof id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
-        !/^t-[1-9]\d*$/.test(id) &&
-        !seen[id] && out.length < 500) {
-      seen[id] = true; out.push(id);
+        !/^t-[1-9]\d*$/.test(id)) {
+      /* Newest tombstone last, like the server
+       * register append: keep the newest 500. */
+      out = out.filter(function (kept) {
+        return kept !== id;
+      });
+      out.push(id);
     }
   });
-  return out;
+  return out.slice(-500);
 }
 function undeliveredMetadata(entry, device) {
   if (!isUndeliveredOwn(entry) ||
@@ -27672,7 +27691,22 @@ class WebAdapter(ChatAdapter):
                             int(p[1].get("seq") or 0),
                             p[0]))][
                     :_MAX_REACTIONS or 500]
-                self._delivered = self._delivered[
+                # Delivered proof is newest-last
+                # (remember appends, cap drops the
+                # front): sort by seq/ts before
+                # keeping the newest, so a shuffled
+                # store never evicts the latest
+                # exactly-once proof. Tombstones are
+                # append-ordered bare ids and the
+                # register drops the oldest first,
+                # so load keeps the newest too.
+                self._delivered = [r for _, r in
+                    sorted(
+                        enumerate(self._delivered),
+                        key=lambda p: (
+                            int(p[1].get("seq") or 0),
+                            float(p[1].get("ts") or 0),
+                            p[0]))][
                     -(_MAX_DEDUPE_IDS or 500):]
                 self._outbox_items = self._outbox_items[
                     :_OUTBOX_SYNC_MAX_ITEMS]
@@ -27681,10 +27715,10 @@ class WebAdapter(ChatAdapter):
                         :_UNDELIVERED_SYNC_MAX_ITEMS]
                 self._outbox_cancelled = \
                     self._outbox_cancelled[
-                        :_OUTBOX_CANCELLED_MAX]
+                        -_OUTBOX_CANCELLED_MAX:]
                 self._undelivered_resolved = \
                     self._undelivered_resolved[
-                        :_OUTBOX_CANCELLED_MAX]
+                        -_OUTBOX_CANCELLED_MAX:]
                 if preview_healed or place_healed or \
                         quote_healed or mark_healed or \
                         retained_healed or capped:

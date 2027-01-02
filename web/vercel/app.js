@@ -10881,13 +10881,22 @@ function cleanOutbox(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanOutboxItem(entry);
-    if (item && !seen[item.client_id] &&
-        out.length < OUTBOX_MAX_ITEMS) {
+    if (item && !seen[item.client_id]) {
       seen[item.client_id] = true;
       out.push(item);
     }
   });
-  return out;
+  /* Earliest queued first, like the synced
+   * preview, before the cap: a shuffled
+   * persisted queue must never evict its
+   * head, the send that retries first. */
+  out.sort(function (a, b) {
+    return ((a.queued_ts || 0) -
+      (b.queued_ts || 0)) ||
+      (a.client_id < b.client_id ? -1 :
+        a.client_id > b.client_id ? 1 : 0);
+  });
+  return out.slice(0, OUTBOX_MAX_ITEMS);
 }
 function outboxBytes(items) {
   try { return JSON.stringify(items).length; }
@@ -11360,17 +11369,23 @@ function cleanSyncedOutbox(raw) {
 }
 function cleanOutboxCancelled(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = Object.create(null);
+  var out = [];
   raw.forEach(function (id) {
     if (typeof id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
-        !/^t-[1-9]\d*$/.test(id) &&
-        !seen[id] && out.length < 500) {
-      seen[id] = true;
+        !/^t-[1-9]\d*$/.test(id)) {
+      /* Newest tombstone last, like the server
+       * register append: a repeat keeps only
+       * its last place, and the cap keeps the
+       * newest 500, never evicting the latest
+       * cancel behind ancient rows. */
+      out = out.filter(function (kept) {
+        return kept !== id;
+      });
       out.push(id);
     }
   });
-  return out;
+  return out.slice(-500);
 }
 function outboxMetadata(item, device) {
   var clean = cleanOutboxItem(item);
@@ -11698,16 +11713,20 @@ function cleanSyncedUndelivered(raw) {
 }
 function cleanUndeliveredResolved(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = Object.create(null);
+  var out = [];
   raw.forEach(function (id) {
     if (typeof id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
-        !/^t-[1-9]\d*$/.test(id) &&
-        !seen[id] && out.length < 500) {
-      seen[id] = true; out.push(id);
+        !/^t-[1-9]\d*$/.test(id)) {
+      /* Newest tombstone last, like the server
+       * register append: keep the newest 500. */
+      out = out.filter(function (kept) {
+        return kept !== id;
+      });
+      out.push(id);
     }
   });
-  return out;
+  return out.slice(-500);
 }
 function undeliveredMetadata(entry, device) {
   if (!isUndeliveredOwn(entry) ||

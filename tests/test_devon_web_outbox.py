@@ -308,12 +308,14 @@ const cleaned = cleanOutbox([
                session_id: "tab-9" } },
   "junk",
 ]);
+// Earliest queued first (consol67): c-3 has
+// no queued_ts, so it heads the queue.
 assert.deepStrictEqual(
-  cleaned.map(i => i.client_id), ["c-1", "c-3"]);
+  cleaned.map(i => i.client_id), ["c-3", "c-1"]);
 assert.strictEqual(
-  cleaned[1].payload.person_id, undefined);
+  cleaned[0].payload.person_id, undefined);
 assert.strictEqual(
-  cleaned[1].payload.session_id, undefined);
+  cleaned[0].payload.session_id, undefined);
 assert.ok(queuedEntryText("hi").startsWith("Queued — "));
 console.log("ok");
 """
