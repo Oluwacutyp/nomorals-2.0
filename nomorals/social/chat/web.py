@@ -14716,7 +14716,8 @@ function buildContentOverview(entries, floor,
         entryId: item.entryId || "",
         deviceName: item.deviceName || "",
         preview: codeItemLabel(item),
-        search: item.lang + " " +(function(s){var c=s.slice(0,2000);return (/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))||(/[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]$/u.test(c)&&/^\\p{L}/u.test(s.slice(2000)))||(/[\\u1100-\\u115F\\uA960-\\uA97C]$/.test(c)&&/^[\\u1100-\\u115F\\uA960-\\uA97C\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF\\uAC00-\\uD7A3]/.test(s.slice(2000)))||(/[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\uAC00-\\uD7A3]$/.test(c)&&/^[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(2000)))||(/[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]$/.test(c)&&/^[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(2000)))||/[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}\\u200C\\u200D]$/u.test(c)||(/\\r$/.test(c)&&/^\\n/.test(s.charAt(c.length))))?c.replace(/(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]*(?:\\p{L}(?:\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]\\p{L})+\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]?|\\p{L}\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]|[\\u1100-\\u115F\\uA960-\\uA97C]+[\\u1160-\\u11A7\\uD7B0-\\uD7C6]*[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u1160-\\u11A7\\uD7B0-\\uD7C6]+[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]+|[\\uAC00-\\uD7A3][\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|(?:[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*(?:\\u200D[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*)*))(?:[\\u200C\\u200D])?|[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+|[\\u200C\\r]+)$/u,function(m){return m.length>1&&/\\u200C+$/.test(m)&&!/^[\\u200C\\r]+$/.test(m)&&!/^[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+\\u200C+$/u.test(m)&&!/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\\u200C+$/,""):""}):c})(String(item.code || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") +
+        search: (item.title || "") + " " +
+          item.lang + " " +(function(s){var c=s.slice(0,2000);return (/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(2000))||(/[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]$/u.test(c)&&/^\\p{L}/u.test(s.slice(2000)))||(/[\\u1100-\\u115F\\uA960-\\uA97C]$/.test(c)&&/^[\\u1100-\\u115F\\uA960-\\uA97C\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF\\uAC00-\\uD7A3]/.test(s.slice(2000)))||(/[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\uAC00-\\uD7A3]$/.test(c)&&/^[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(2000)))||(/[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]$/.test(c)&&/^[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(2000)))||/[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}\\u200C\\u200D]$/u.test(c)||(/\\r$/.test(c)&&/^\\n/.test(s.charAt(c.length))))?c.replace(/(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]*(?:\\p{L}(?:\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]\\p{L})+\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]?|\\p{L}\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]|[\\u1100-\\u115F\\uA960-\\uA97C]+[\\u1160-\\u11A7\\uD7B0-\\uD7C6]*[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u1160-\\u11A7\\uD7B0-\\uD7C6]+[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]+|[\\uAC00-\\uD7A3][\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|(?:[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*(?:\\u200D[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*)*))(?:[\\u200C\\u200D])?|[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+|[\\u200C\\r]+)$/u,function(m){return m.length>1&&/\\u200C+$/.test(m)&&!/^[\\u200C\\r]+$/.test(m)&&!/^[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+\\u200C+$/u.test(m)&&!/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\\u200C+$/,""):""}):c})(String(item.code || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") +
           " " + (item.deviceName || "") });
     });
   var gallery = buildMediaGallery(delivered, fl,
@@ -16616,6 +16617,66 @@ function codeLang(raw) {
     .trim().toLowerCase().split(/\\s+/)[0] || "";
   return /^[a-z0-9][a-z0-9_+#.-]{0,31}$/.test(s) ? s : "";
 }
+
+/* A fence may name its file: title=/filename=/file=/
+ * name= metadata, the python:app.py colon form, or a
+ * bare path after the language. That name is part of
+ * what Devon sent, so it rides the segment to the
+ * header and the code panel instead of dropping.
+ * Highlight metadata ({1,3}, showLineNumbers) is not
+ * a title and never becomes one. */
+function codeTitleClean(raw) {
+  var s = String(
+    raw === undefined || raw === null ? "" : raw)
+    .trim();
+  if (s.length > 1 &&
+      ((s.charAt(0) === "\\"" &&
+        s.charAt(s.length - 1) === "\\"") ||
+       (s.charAt(0) === "'" &&
+        s.charAt(s.length - 1) === "'"))) {
+    s = s.slice(1, -1);
+  }
+  s = s.replace(/[`\\u0000-\\u001f\\u007f]/g, " ")
+    .replace(/\\s+/g, " ").trim();
+  if (s.length > 120) s = s.slice(0, 120).replace(/[\\uD800-\\uDBFF]+$/, "").trim();
+  return s;
+}
+function codeFenceInfo(info) {
+  var s = String(
+    info === undefined || info === null ? "" : info)
+    .trim();
+  if (!s) return { lang: "", title: "" };
+  var keyed = s.match(
+    /(?:^|\\s)(?:title|filename|file|name)\\s*=\\s*("[^"]*"|'[^']*'|[^\\s]+)/i);
+  var first = s.split(/\\s+/)[0] || "";
+  var lang = "";
+  if (/^\\{\\.?[A-Za-z0-9_+#.-]+\\}$/.test(first)) {
+    lang = codeLang(first.replace(/^\\{\\.?|\\}$/g, ""));
+  } else if (!/^(?:title|filename|file|name)=/i
+      .test(first)) {
+    lang = codeLang(first);
+  }
+  if (keyed) {
+    return { lang: lang,
+      title: codeTitleClean(keyed[1]) };
+  }
+  var colon = s.match(
+    /^([A-Za-z0-9][A-Za-z0-9_+#.-]{0,31}):(\\S[\\s\\S]*)$/);
+  if (colon && /[./]/.test(colon[2])) {
+    return { lang: codeLang(colon[1]),
+      title: codeTitleClean(colon[2]) };
+  }
+  var rest = s.slice(first.length).trim();
+  if (lang && rest &&
+      (/^("[^"]*"|'[^']*')$/.test(rest) ||
+       (/^[^\\s{}]+$/.test(rest) &&
+        (/[\\\\/]/.test(rest) ||
+         /\\.[A-Za-z0-9]{1,12}$/.test(rest))))) {
+    return { lang: lang,
+      title: codeTitleClean(rest) };
+  }
+  return { lang: lang, title: "" };
+}
 function fenceMarkerOpen(line) {
   var m = String(line).match(
     /^(\\s{0,3})(`{3,}|~{3,})([^\\n]*)$/);
@@ -16766,8 +16827,11 @@ function parseCodeSegments(text) {
           new RegExp("^ {0," + (m.indent || 0) + "}"),
           ""));
       }
-      out.push({ type: "code", lang: codeLang(m.info),
-        code: code.join("\\n") });
+      var fenceInfo = codeFenceInfo(m.info);
+      var seg = { type: "code", lang: fenceInfo.lang,
+        code: code.join("\\n") };
+      if (fenceInfo.title) seg.title = fenceInfo.title;
+      out.push(seg);
     } else {
       buf.push(lines[i]);
     }
@@ -16817,8 +16881,11 @@ function parseInlineCode(text) {
   if (!out.length) out.push({ text: "", code: false });
   return out;
 }
-function codeBlockLabel(lang) {
-  return codeLang(lang) || "code";
+function codeBlockLabel(lang, title) {
+  var name = typeof codeTitleClean === "function"
+    ? codeTitleClean(title) : "";
+  var base = codeLang(lang) || "code";
+  return name ? name + " \\u00b7 " + base : base;
 }
 function copyFeedbackText(ok) {
   return ok ? "Copied"
@@ -16847,8 +16914,10 @@ function extractEntryCode(text) {
       if (seg.type === "code") {
         var code =(function(s){var c=s.slice(0,20000);return (/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(20000))||(/[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]$/u.test(c)&&/^\\p{L}/u.test(s.slice(20000)))||(/[\\u1100-\\u115F\\uA960-\\uA97C]$/.test(c)&&/^[\\u1100-\\u115F\\uA960-\\uA97C\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF\\uAC00-\\uD7A3]/.test(s.slice(20000)))||(/[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\uAC00-\\uD7A3]$/.test(c)&&/^[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(20000)))||(/[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]$/.test(c)&&/^[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(20000)))||/[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}\\u200C\\u200D]$/u.test(c)||(/\\r$/.test(c)&&/^\\n/.test(s.charAt(c.length))))?c.replace(/(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]*(?:\\p{L}(?:\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]\\p{L})+\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]?|\\p{L}\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]|[\\u1100-\\u115F\\uA960-\\uA97C]+[\\u1160-\\u11A7\\uD7B0-\\uD7C6]*[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u1160-\\u11A7\\uD7B0-\\uD7C6]+[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]+|[\\uAC00-\\uD7A3][\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|(?:[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*(?:\\u200D[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*)*))(?:[\\u200C\\u200D])?|[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+|[\\u200C\\r]+)$/u,function(m){return m.length>1&&/\\u200C+$/.test(m)&&!/^[\\u200C\\r]+$/.test(m)&&!/^[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+\\u200C+$/u.test(m)&&!/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\\u200C+$/,""):""}):c})(String(seg.code || "")).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
         if (!code.trim()) return;
-        out.push({ lang: codeBlockLabel(seg.lang),
-          code: code });
+        var entry = { lang: codeBlockLabel(seg.lang),
+          code: code };
+        if (seg.title) entry.title = seg.title;
+        out.push(entry);
         return;
       }
       if (depth >= 4 ||
@@ -16956,7 +17025,9 @@ function buildCodePanel(entries, floor, query, tz,
       var item = { lang: c.lang, code: c.code, lines: lines,
         role: role, entryId: entryId, when: when,
         deviceName: deviceName };
-      if (q && (c.lang + " " + c.code + " " +
+      if (c.title) item.title = c.title;
+      if (q && ((c.title || "") + " " + c.lang + " " +
+          c.code + " " +
           deviceName + " " +
           (role === "you" ? "you" : "devon"))
           .toLowerCase().indexOf(q) === -1) return;
@@ -16992,7 +17063,8 @@ function codeItemLabel(item) {
       c.deviceName.length <= 24)
     ? c.deviceName : "";
   var n = c.lines || 1;
-  return (c.lang || "code") + " · " + n + " line" +
+  return (c.title ? c.title + " \\u00b7 " : "") +
+    (c.lang || "code") + " \\u00b7 " + n + " line" +
     (n === 1 ? "" : "s") + " · from " + who +
     (sentName ? " (sent on " + sentName + ")" : "") +
     " · " + (c.when || "Time not recorded");
@@ -19123,7 +19195,19 @@ function richPreBlocks(s, stash) {
         run = Math.max(run, runs[r].length + 1);
       var fence = "";
       while (fence.length < run) fence += "`";
+      var titleM = (attrs + " " +
+        (codeM ? codeM[1] : ""))
+        .match(/(?:^|\\s)(?:data-)?(?:title|filename|file|name)\\s*=\\s*("[^"]*"|'[^']*'|[^\\s>]+)/i);
+      var preTitle = titleM
+        ? decodeRichEntities(titleM[1]) : "";
+      preTitle = typeof codeTitleClean === "function"
+        ? codeTitleClean(preTitle)
+        : preTitle.replace(/["`]/g, "").trim();
       var block = fence + (langM ? langM[1] : "") +
+        (preTitle
+          ? " title=\\"" +
+            preTitle.replace(/"/g, "") + "\\""
+          : "") +
         "\\n" + body + "\\n" + fence;
       return lead + "\\n\\n" +
         (stash ? stash(block) : block) + "\\n\\n";
@@ -19604,7 +19688,8 @@ function appendCodeBlock(parent, seg, prefix) {
     "codeblock";
   var sep = prefix === "chat-rich-" ? "-" : "";
   var label = typeof codeBlockLabel === "function"
-    ? codeBlockLabel(seg.lang) : (seg.lang || "code");
+    ? codeBlockLabel(seg.lang, seg.title)
+    : (seg.lang || "code");
   var wrap = document.createElement("div");
   wrap.className = base;
   var head = document.createElement("div");
@@ -20080,12 +20165,12 @@ var head=document.createElement("div");
 head.className="codeblockhead";
 var lang=document.createElement("span");
 lang.className="codeblocklang";
-lang.textContent=codeBlockLabel(seg.lang);
+lang.textContent=codeBlockLabel(seg.lang,seg.title);
 head.appendChild(lang);
 var btn=document.createElement("button");btn.type="button";
 btn.className="codeblockcopy";btn.textContent="Copy";
 if(btn.setAttribute)btn.setAttribute("aria-label",
-"Copy "+codeBlockLabel(seg.lang)+" code");
+"Copy "+codeBlockLabel(seg.lang,seg.title)+" code");
 (function(code,b){b.onclick=function(){
 copyCodeText(code,b);};})(seg.code,btn);
 head.appendChild(btn);wrap.appendChild(head);
