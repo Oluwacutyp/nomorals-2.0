@@ -539,6 +539,8 @@ h4.richheading,h5.richheading,h6.richheading{font-size:1.02em}
 .richmath{font-family:Georgia,'Times New Roman',serif;font-style:italic;padding:0 .1em}
 .richmath-sup,.richmath-sub{font-size:.72em;font-style:normal}
 .richmath-block{font-family:Georgia,'Times New Roman',serif;font-style:italic;text-align:center;margin:.5em 0;padding:.35em .5em;overflow-x:auto;white-space:pre-wrap}
+.richdetails{margin:.4em 0;padding:2px 10px;border-left:3px solid var(--accent)}
+.richsummary{cursor:pointer;font-weight:600;padding:4px 0}
 .richfootnote-ref{background:none;border:none;padding:0 .15em;color:var(--accent);font:inherit;font-size:.85em;cursor:pointer;text-decoration:underline}
 .richfootnotes{margin:.5em 0 .35em;padding:.4em 0 0 1.5em;font-size:.92em;opacity:.92;border-top:1px solid rgba(127,127,127,.35)}
 .richfootnote{margin:.15em 0}
@@ -16083,6 +16085,9 @@ function codeItemLabel(item) {
  * numbered markers with a notes block at the end of the reply.
  * Maths ($...$, $$...$$, \\(...\\), \\[...\\]) becomes readable
  * symbols, fractions and scripts; currency stays currency.
+ * A <details> section becomes a collapsible block with
+ * its <summary> as the tappable heading; attributes
+ * other than "open" are dropped, never carried over.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 function safeRichHref(raw) {
@@ -16619,6 +16624,56 @@ function extractRichFootnotes(text) {
       return { num: nums[key], text: defs[key] };
     }) };
 }
+/* Collapsible <details> sections, the way models emit
+ * them for long logs and optional depth: the summary is
+ * the tappable heading, the body renders as rich blocks
+ * inside, nested sections fold independently, and only
+ * the "open" attribute is honoured -- every other
+ * attribute is dropped, never carried to the DOM. An
+ * unclosed section stays literal words rather than
+ * swallowing the rest of the reply. */
+function parseDetailsAt(lines, idx) {
+  var open = lines[idx].match(/^\\s{0,3}<details\\b([^>]*)>/i);
+  if (!open) return null;
+  var isOpen = /(^|\\s)open(?=[\\s=]|$)/i.test(open[1] || "");
+  var depth = 0, j = idx, chunk = [];
+  while (j < lines.length) {
+    var opens = (lines[j].match(/<details\\b[^>]*>/gi) ||
+      []).length;
+    var closes = (lines[j].match(/<\\/details\\s*>/gi) ||
+      []).length;
+    depth += opens - closes;
+    chunk.push(lines[j]); j++;
+    if (depth <= 0) break;
+    if (chunk.length > 2000) return null;
+  }
+  if (depth > 0) return null;
+  var whole = chunk.join("\\n");
+  whole = whole.replace(/^\\s{0,3}<details\\b[^>]*>/i, "");
+  var closeAt = -1, cm = null;
+  var closeRe = /<\\/details\\s*>/gi;
+  while ((cm = closeRe.exec(whole)) !== null) {
+    closeAt = cm.index;
+    var closeLen = cm[0].length;
+  }
+  if (closeAt === -1) return null;
+  var rest = whole.slice(closeAt + closeLen).trim();
+  whole = whole.slice(0, closeAt);
+  var summary = "Details";
+  var sm = whole.match(
+    /<summary\\b[^>]*>([\\s\\S]*?)<\\/summary\\s*>/i);
+  if (sm && !whole.slice(0, sm.index).trim()) {
+    summary = sm[1].replace(/<[^>]*>/g, "")
+      .replace(/\\s+/g, " ").trim().slice(0, 300) ||
+      "Details";
+    whole = whole.slice(sm.index + sm[0].length);
+  }
+  return { block: { type: "details", summary: summary,
+      open: isOpen,
+      text: whole.replace(/^\\n+/, "")
+        .replace(/\\s+$/, "") },
+    next: j, rest: rest };
+}
 function parseRichBlocks(text) {
   var fn = extractRichFootnotes(resolveRichRefs(String(
     text === undefined || text === null ? "" : text)));
@@ -16628,6 +16683,7 @@ function parseRichBlocks(text) {
     return /^\\s{0,3}(\\$\\$|\\\\\\[)/.test(line) ||
       /^\\s{0,3}#{1,6}\\s+\\S/.test(line) ||
       /^\\s{0,3}>\\s?/.test(line) ||
+      /^\\s{0,3}<details\\b/i.test(line) ||
       /^\\s{0,6}[-*+]\\s+\\S/.test(line) ||
       /^\\s{0,6}[0-9]{1,9}[.)]\\s+\\S/.test(line) ||
       /^\\s{0,3}([-*_])(\\s*\\1){2,}\\s*$/.test(line);
@@ -16635,6 +16691,12 @@ function parseRichBlocks(text) {
   while (i < lines.length) {
     var line = lines[i], m = null;
     if (!line.trim()) { i++; continue; }
+    var det = parseDetailsAt(lines, i);
+    if (det) {
+      out.push(det.block);
+      if (det.rest) lines.splice(det.next, 0, det.rest);
+      i = det.next; continue;
+    }
     var mathOpen = line.match(/^\\s{0,3}(\\$\\$|\\\\\\[)\\s*(.*)$/);
     if (mathOpen) {
       var closer = mathOpen[1] === "$$" ? "$$" : "\\\\]";
@@ -16937,6 +16999,19 @@ function appendRichBlocks(parent, text, prefix, codeClass,
         }
       });
       parent.appendChild(mathBlock);
+    } else if (b.type === "details") {
+      var det = document.createElement("details");
+      det.className = prefix + "details";
+      det.open = !!b.open;
+      var sum = document.createElement("summary");
+      sum.className = prefix + "summary";
+      applyTextDir(sum, b.summary);
+      appendRichInline(sum, parseRichInline(b.summary),
+        prefix, codeClass, fnCtx);
+      det.appendChild(sum);
+      appendRichBlocks(det, b.text, prefix, codeClass,
+        fnCtx);
+      parent.appendChild(det);
     } else if (b.type === "footnotes") {
       var notes = document.createElement("ol");
       notes.className = prefix + "footnotes";
