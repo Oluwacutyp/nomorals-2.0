@@ -28799,6 +28799,7 @@ class WebAdapter(ChatAdapter):
             reserved.update(self._undelivered_resolved)
             reserved.update(self._send_claims)
             reserved.discard("")
+            imported_entries: list[dict[str, Any]] = []
             for raw_entry in raw_entries:
                 entry = _clean_transcript_entry(raw_entry)
                 if entry is None or not entry.get("id"):
@@ -28830,7 +28831,7 @@ class WebAdapter(ChatAdapter):
                 if "quote" in entry:
                     # Imported quotes are client claims until the
                     # target resolves in the synced transcript
-                    # (already here, or earlier in this batch):
+                    # (already here, or anywhere in this batch):
                     # replace with the server snapshot, else keep
                     # only the id labelled unresolved — claimed
                     # words never enter synced history as fact.
@@ -28845,7 +28846,28 @@ class WebAdapter(ChatAdapter):
                 self._transcript.append(entry)
                 known.add(entry["id"])
                 by_id[entry["id"]] = entry
+                imported_entries.append(entry)
                 imported += 1
+            # A reply may precede its quoted target inside
+            # the batch (legacy order is the client's, not
+            # seq order): resolve those quotes against the
+            # whole batch now, before trim/persist, so the
+            # live transcript does not serve an unresolved
+            # quote for a target this same import landed —
+            # it would otherwise regain its words only on
+            # restart or a later edit of the target. A
+            # target that was skipped, reserved, or never
+            # arrived stays unresolved.
+            for entry in imported_entries:
+                quote = entry.get("quote")
+                if isinstance(quote, dict) and \
+                        quote.get("unresolved") is True:
+                    target = by_id.get(
+                        str(quote.get("id") or ""))
+                    if target is not None and \
+                            target is not entry:
+                        entry["quote"] = _quote_snapshot(
+                            target)
             if imported:
                 self._trim_transcript_locked()
                 self._persist_transcript_locked()
