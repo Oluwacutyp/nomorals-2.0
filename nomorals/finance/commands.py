@@ -374,6 +374,88 @@ def control_fx(tail: str, context: Any) -> str:
     return render_conversion(conv)
 
 
+# ── /tradingdesk ────────────────────────────────────────────────────────
+
+DESK_CRYPTO = ("BTC", "ETH", "SOL", "BNB", "XRP")
+DESK_FX_PAIRS = (("USD", "NGN"), ("EUR", "NGN"), ("GBP", "NGN"))
+
+
+def control_tradingdesk(tail: str = "", context: Any = None, *,
+                        fx_source: Any = None,
+                        trade_fn: Any = None) -> str:
+    """/tradingdesk — the live board: crypto, gold, naira FX and
+    portfolio state on one card (Peace .desk shape, Devon organs).
+
+    No second price-fetch system: every rate rides the same
+    ``FxRates`` chain (and cache file) as /fx and the /crypto
+    /forex /goldprice doors; portfolio state is ``control_trade``
+    "positions", exactly what /portfolio renders. A pair whose
+    chain is down is named unavailable on its own line — the rest
+    of the board still answers, nothing is faked. /desk stays the
+    betting desk and /markets the markets lab; this board is also
+    reachable as /desk board and /markets board. Owner-only: the
+    portfolio line is personal.
+    """
+    from .fx_rates import FxRates, FxUnavailable, format_money
+
+    source = fx_source
+    if source is None:
+        settings = getattr(context, "settings", None)
+        source = FxRates(
+            cache_path=finance_store_path(settings, "fx_cache.json"))
+
+    def rate_line(label: str, from_code: str, to_code: str) -> str:
+        try:
+            conv = source.rate(from_code, to_code)
+        except FxUnavailable as exc:
+            return f"{label} — unavailable ({exc})"
+        line = f"{label} {format_money(conv.rate, to_code)}"
+        if conv.approximate:
+            stamp = conv.cached_date or conv.rate_date
+            line += f" (approximate{', ' + stamp if stamp else ''})"
+        return line
+
+    lines = ["📊 Trading desk — live board", "", "Crypto (USD)"]
+    lines += [rate_line(coin, coin, "USD") for coin in DESK_CRYPTO]
+    lines += ["", "Gold", rate_line("XAUUSD", "XAU", "USD")]
+    lines += ["", "Naira FX"]
+    for from_code, to_code in DESK_FX_PAIRS:
+        try:
+            conv = source.rate(from_code, to_code)
+        except FxUnavailable as exc:
+            lines.append(
+                f"1 {from_code} → {to_code} — unavailable ({exc})")
+            continue
+        line = (f"1 {from_code} = "
+                f"{format_money(conv.rate, to_code)}")
+        if conv.approximate:
+            stamp = conv.cached_date or conv.rate_date
+            line += f" (approximate{', ' + stamp if stamp else ''})"
+        lines.append(line)
+    lines += ["", "Portfolio"]
+    try:
+        portfolio = (trade_fn or control_trade)("positions", context)
+    except Exception as exc:  # noqa: BLE001 - board still answers
+        portfolio = f"portfolio unreachable: {exc}"
+    portfolio_lines = [ln for ln in str(portfolio).splitlines()
+                       if ln.strip()]
+    lines += portfolio_lines[:15] or ["(no portfolio state)"]
+    if len(portfolio_lines) > 15:
+        lines.append("… full state: /portfolio")
+    lines += [
+        "",
+        "Rates via the /fx chain (ExchangeRate-API · fawazahmed0 "
+        "crypto); stale cache is labelled approximate.",
+        "• Refresh board: `/tradingdesk`",
+        "• Bitcoin price: `/crypto BTC`",
+        "• Gold price: `/goldprice`",
+        "• Dollar to naira: `/forex`",
+        "• My portfolio: `/portfolio`",
+        "• Trade desk: `/trade`",
+    ]
+    return "\n".join(lines)
+
+
 # ── /goal ───────────────────────────────────────────────────────────────
 
 def control_goal(tail: str, context: Any) -> str:

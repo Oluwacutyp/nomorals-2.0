@@ -1,5 +1,7 @@
 """JobForge bridge: /jobforge primary, /jobs intent delegation,
-meaning-label buttons, honest unavailable. No network: fake opener."""
+meaning-label buttons, external host preferred when JOBFORGE_URL
+is set, embedded rung otherwise (test_jobforge_embedded_desk),
+honest unavailable with JOBFORGE_EMBED=off. No network."""
 import io
 import json
 import urllib.error
@@ -45,7 +47,8 @@ def test_profile_split():
 
 def test_bridge_call_shape_and_meaning_labels():
     cap = {}
-    out = call_bridge("profile=partner search accountant", env={},
+    out = call_bridge("profile=partner search accountant",
+                      env={"JOBFORGE_URL": "http://127.0.0.1:8765"},
                       opener=_opener({
                           "text": "[94] Accountant @ Bakery (Ibadan)",
                           "buttons": [
@@ -67,7 +70,8 @@ def test_bridge_call_shape_and_meaning_labels():
 def test_host_down_honest_unavailable():
     def boom(req, timeout=None):
         raise urllib.error.URLError("Connection refused")
-    out = call_bridge("list", env={"JOBFORGE_URL": "http://127.0.0.1:9"},
+    out = call_bridge("list", env={"JOBFORGE_URL": "http://127.0.0.1:9",
+                                   "JOBFORGE_EMBED": "off"},
                       opener=boom)
     assert "host not running" in out
     assert "nothing was faked" in out
@@ -78,7 +82,9 @@ def test_host_down_honest_unavailable():
 def test_401_names_token_wall():
     def denied(req, timeout=None):
         raise urllib.error.HTTPError(req.full_url, 401, "no", {}, None)
-    out = call_bridge("list", env={}, opener=denied)
+    out = call_bridge("list", env={"JOBFORGE_URL": "http://127.0.0.1:8765",
+                                   "JOBFORGE_EMBED": "off"},
+                      opener=denied)
     assert "JOBFORGE_API_TOKEN" in out
 
 

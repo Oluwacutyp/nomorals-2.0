@@ -406,7 +406,7 @@ SCHEMA_HANDLER_CEILING = {
 #: Skilldoctor stack: +7 owner-only /skilldoctor /intake
 #: /xread /vidprompt /promptgallery /calldesk /fakecall
 #: (1336 -> 1343, public 879 unchanged; measured recarry).
-CONTROL_COMMAND_CENSUS = 1369  # +1 orisha public department; +7 peaceport doors (nativeform/webview/btnicon/bizpills/adminbadge/statusreactpost/voalbum, owner-only); pin was stale by 1 at 1359 (measured 1360 pre-lane)
+CONTROL_COMMAND_CENSUS = 1370  # +1 tradingdesk live board (owner-only; embedded JobForge adds no command); was 1369 (+1 orisha, +7 peaceport doors)
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).

@@ -513,6 +513,7 @@ PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
     "attp", "take", "lyrics", "antiflood",
     "alive", "ssweb", "tldr", "emojimix", "open", "close",
     "crypto", "forex", "goldprice", "xauusd", "portfolio",
+    "liveboard",
     "oriki", "ofo", "ifa", "ase", "egun", "koyoruba",
 } | ANTI_LOCK_DOORS.keys() | GSETTINGS_DOORS.keys())
 
@@ -708,6 +709,11 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         return "fx", "XAU USD"
     if kind == "portfolio":
         return "trade", tail or "positions"
+    # Live board door: /desk is the betting desk and /markets the
+    # markets lab, so the trading board's primary is /tradingdesk
+    # (also /desk board + /markets board verbs in the runtime).
+    if kind == "liveboard":
+        return "tradingdesk", tail
     return None
 
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
@@ -2650,7 +2656,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "cases": (0, None),       # /cases [list] | <n> | verify <n> | ack <n> — outcome cases for forgotten work, with their evidence trails (owner-only)
     "runs": (0, None),        # /runs [list] | <n> | stop <n> [reason] | coverage — the live-work ticket board: execution tickets (delegations, missions, jobs, browser/media runs) + healing tickets (incidents, cases, antibodies); stops route through the one cancellation facade and mint a receipt (owner-only)
     "jobs": (0, None),  # arity open: /jobs <bridge intent…> delegates to JobForge (answer <text> is many words); board forms bare/<id>/cancel/collect unchanged          # /jobs | <id> | cancel <id> | collect <id> | all — the background chat-job board: long verbs (/tour, /heal, /models install, /dj …) run here behind one ack; status, cancel and result collection per job, owned by the chat that started it (owner-only)
-    "jobforge": (0, None),  # /jobforge [profile=<label>] search <words> | list | show/save/dismiss/draft <id> | drafts | digest | profile | onboard | answer <text> | skip — JobForge bridge: real job search/ranking/draft queue over POST /bridge, Devon only renders; /jobs <intent> delegates here, bare /jobs stays the background board; honest unavailable when the JobForge host is not running; never submits an application (owner-only)
+    "jobforge": (0, None),  # /jobforge [profile=<label>] search <words> | list | show/save/dismiss/draft <id> | drafts | digest | profile | onboard | answer <text> | skip | sources — JobForge two rungs: external JOBFORGE_URL host preferred when set (POST /bridge), embedded in-process search/digest core answers when unset or host down (labelled; JOBFORGE_EMBED=off opts out to the honest unavailable card); /jobs <intent> delegates here, bare /jobs stays the background board; never submits an application (owner-only)
     "craft": (0, None),       # /craft [board] | coverage | intake <goal> | run <goal> | status <field> — the craft cooperative board: capability levels derived from records at read (never assigned, never a stored token), pack states, open items, absences named in words; intake is a read-only plan preview — the composer's plan + the shipped consequential rule's verdicts in the seam's own words, opening nothing and running nothing; run composes the same plan, creates a real mission, and opens its contracts through the delegation seam onto that mission, which the mission runner then executes; status reads one field's claim: live pack, temporary grant (expiry + benchmark citation), or unmade with the reason (owner-only)
     "webgame": (0, None),    # /webgame [status] | target <handle> | amount <n> | slots <n> | maxslots <n> | cap <n> | start | stop | provision — autonomous web-game farming (Life Sim default): mint accounts through a browser, qualify them, gift the bonus to the target handle; slots have no hard cap, maxslots/cap are ceilings with 0 = unlimited (owner-only; /game stays the social games engine)
     "worldmodel": (0, None),  # /worldmodel [topic] — the world model board: provenance-tagged, versioned facts about codebase, runtime and work state, fed at the plan seam as work settles; stale facts labelled, absent areas never rendered as claims (owner-only)
@@ -2660,6 +2666,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "subscriptions": (0, None),  # /subscriptions [list|upcoming [days]|used <merchant> [YYYY-MM-DD]|cancel <merchant>] — subscription auditor (gap 9): detected from the real Ledger, unused flags from recorded usage, draft cancel text only
     "recurring": (0, None),   # /recurring [list|upcoming|sync] — subscription intelligence: detected from the real Ledger, upcoming bills, bill-alert sync (audit gap R1-1)
     "trade": (0, None),       # /trade stats|positions|heat|kelly|size|open|close|mode|live|demo|policy|supervision — Golden Swing trading desk surface (audit gap R1-1); mode is the persistent demo|live state, demo by default, live behind the unlock phrase + live_enabled + --confirm per order; policy reads/sets the desk risk policy (persisted + journaled); supervision is the external GoldenSwing observer (never owned/killed)
+    "tradingdesk": (0, None),  # /tradingdesk — live board: BTC/ETH/SOL/BNB/XRP, XAUUSD, USD/EUR/GBP->NGN, portfolio state, meaning-label buttons; reuses the /fx rate chain + /trade positions (no second price-fetch system); alias /liveboard, also /desk board + /markets board (/desk stays the betting desk, /markets the markets lab) (owner-only: portfolio line is personal)
     "import": (0, None),      # /import <csv path> — bank-statement CSV import into the ledger (audit gap R1-1)
     "predict": (0, 3),       # /predict <stake> <over|under> <1-99> — prediction pit (progression-unlocked)
     "menu": (0, 2),          # alias of /list ([group] [page] ride the same grammar)
@@ -7744,8 +7751,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/careers [list] | add <company> | <role> [| <source or link>] | move <app> <stage> [note] | next <app> | <action> [by YYYY-MM-DD | in Nd] | note <app> | <text> | attach <app> <artifact> | remove <app> | stages",
               "example": "/careers add Acme | Senior Developer | linkedin",
               "related": "/goals /artifact"},
-    "jobforge": {"what": "JobForge bridge: real jobs found, ranked and drafted by the JobForge service — Devon only renders its reply. Search every board, top matches, save/dismiss, cover-letter drafts queued for your review (you always apply yourself; nothing is ever submitted for you), daily digest, and resumable onboarding per profile. profile=<label> picks whose ranking/drafts (owner default, partner for hers). /jobs search|list|draft … delegates here too; bare /jobs stays the background chat-job board. When the JobForge host is not running it says so and names the start command — never fake jobs. Owner-only.",
-              "usage": "/jobforge [profile=<label>] search <words> | list | show <id> | save <id> | dismiss <id> | draft <id> | drafts | digest | profile | onboard | answer <text> | skip",
+    "jobforge": {"what": "JobForge: real jobs found, ranked and drafted — external JOBFORGE_URL host preferred when set, embedded in-process rung (Jobberman/RemoteOK/Remotive/Arbeitnow/Jobicy/Hacker News) answers when no host is set or it is down, labelled in the reply; JOBFORGE_EMBED=off disables the embedded rung. Search every board, top matches, save/dismiss, cover-letter drafts queued for your review (you always apply yourself; nothing is ever submitted for you), daily digest, and resumable onboarding per profile. profile=<label> picks whose ranking/drafts (owner default, partner for hers). /jobs search|list|draft … delegates here too; bare /jobs stays the background chat-job board. Never fake jobs. Owner-only.",
+              "usage": "/jobforge [profile=<label>] search <words> | list | show <id> | save <id> | dismiss <id> | draft <id> | drafts | digest | profile | onboard | answer <text> | skip | sources",
               "example": "/jobforge search accountant",
               "related": "/careers /recruit /goals"},
     "recruit": {"what": "recruitment: vacancies Devon recruits for — each vacancy an independent job with its own candidate queue, scraper, stats and CV flow. Candidates are tiered by rules in code (CV, skills overlap, experience, contact, location) with the deciding reasons on every tier; the /recruit status board shows every vacancy with queue depth, tier counts and scrape state, failed scrapes called out with the reason. The recruiter's side — the complement of /careers, which is your own job hunt. A vacancy's source is a URL listing its applicants (JSON feed or applicant page); a scrape that cannot fetch says so, never invents a candidate.",
@@ -8603,11 +8610,11 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "example": "/bet analyze Arsenal vs Chelsea 2.10 3.40 3.60",
             "related": "/desk"},
     "desk": {"what": "the betting desk: a standing study organ over crash games (Aviator, Stake Crash, bustabit and the likes). It collects timestamped rounds, runs a pattern lab (time-of-day, inter-round timing, autocorrelation, streaks — the time hypothesis, tested), keeps a per-game library of verdicts with evidence, and issues signal calls with at least 2 minutes of lead only off lab-confirmed time structure. Analysis only — it never places bets and never opens book accounts. Golden Swing trading is not here — it lives at /trade (demo/paper by default; live is gated) and /markets (analysis); /desk trade lands on the trading desk.",
-            "usage": "/desk status | /desk study | /desk signals | /desk library | /desk collect | /desk sources | /desk provision | /desk trade …",
+            "usage": "/desk status | /desk study | /desk signals | /desk library | /desk collect | /desk sources | /desk provision | /desk trade … | /desk board (live trading board, /tradingdesk)",
             "example": "/desk status",
             "related": "/bet /markets /trade"},
     "markets": {"what": "the markets desk: a standing study organ over BTCUSD and US-major stocks. It collects daily + hourly bars, runs a pattern lab (trend, momentum, volatility regime, levels, mean reversion, autocorrelation, streaks, hour-of-day effect — tested, Bonferroni-corrected, split-half confirmed), keeps a per-symbol library of verdicts with evidence, and issues signal calls with at least 2 minutes of lead only off lab-confirmed hour structure. Analysis only — it never trades; GoldenSwing / Devon trading remain the execution arms.",
-                "usage": "/markets status | /markets study | /markets signals | /markets library | /markets collect | /markets sources",
+                "usage": "/markets status | /markets study | /markets signals | /markets library | /markets collect | /markets sources | /markets board (live trading board, /tradingdesk)",
                 "example": "/markets status",
                 "related": "/desk /bet /pattern"},
     "pattern": {"what": "pattern study: take a market pattern stated in plain words, prove it against real history, and watch it live. A pattern is a condition plus an expectation over weekday highs and lows — e.g. Friday high below Thursday high means Monday revisits Friday low. The organ backtests the rule over daily bars and reports the honest hit rate (or UNPROVEN when there is no history), then watches: a Friday whose condition held records a trigger with the expectation and the hit rate, and the Monday outcome is journaled into the running score. The Friday/Thursday rule from the video is built in. Analysis only — it never trades.",
@@ -9393,6 +9400,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
            "usage": "/fx <amount> <FROM> [to] <TO> | /fx <FROM> <TO> (rate only) | /fx list · doors: /crypto [coin] · /forex · /goldprice",
            "example": "/fx 100 USD to NGN",
            "related": "/balances /alert /calc"},
+    "tradingdesk": {"what": "the live trading board: BTC/ETH/SOL/BNB/XRP in USD, XAUUSD gold, USD/EUR/GBP to NGN, and your portfolio state on one card, with meaning-label buttons (refresh, Bitcoin, gold, dollar-to-naira, portfolio, trade desk). Every rate reuses the /fx chain and cache; portfolio is /trade positions — no second price-fetch system, a down pair is named unavailable on its own line. /desk stays the betting desk and /markets the markets lab; this board is also /liveboard, /desk board and /markets board. Owner-only.",
+           "usage": "/tradingdesk · /liveboard · /desk board · /markets board",
+           "example": "/tradingdesk",
+           "related": "/crypto /forex /goldprice /portfolio /trade /fx"},
 }
 
 #: The catalog's groups — DERIVED from LIST_GROUPS below (one
@@ -9420,7 +9431,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("memory & thinking", ["remember", "recall", "forget", "memories", "think",
                            "benchmark", "redteam", "review", "representations", "tutor", "learn", "ekiti", "course", "health", "train", "form", "film", "graph", "route", "eta", "congestion", "immune", "impossible", "scene", "board", "photo", "extensions", "wiki", "filmcraft", "effect", "artist", "people", "commitments", "decisions", "iddocs", "focus", "assets", "legacy", "family", "show", "life", "prefs", "profile", "presence", "publicface", "characters"]),
     ("money & spending", ["spend", "budget", "spending", "mandate",
-                          "balances", "fx", "goal", "goals", "careers", "jobforge", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert"]),
+                          "balances", "fx", "goal", "goals", "careers", "jobforge", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "tradingdesk", "import", "alert"]),
     ("games — 48, DM + group, start them directly",
      ["game", "inventory", "equip", "unequip", "repair", "level",
       "skill", "title", "stats", "daily", "mastery", "gift",
@@ -9709,7 +9720,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "proposals", "approve", "deny", "start", "stop", "quit",
       "mode", "agent", "chatmode", "style", "stylepin", "doctor", "registry", "core", "context", "organs", "museum", "library", "analytics", "airports", "flight", "burn", "share", "arena-research", "profile", "mind",
       "spend", "budget", "spending", "mandate", "balances", "fx", "goal",
-      "goals", "careers", "jobforge", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "errors", "diagnose", "tour", "pulse", "motivation", "briefing", "stream", "plain"]),
+      "goals", "careers", "jobforge", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "tradingdesk", "import", "alert", "cost", "heal", "errors", "diagnose", "tour", "pulse", "motivation", "briefing", "stream", "plain"]),
     ("search & research",
      ["search", "searchdeep", "searchleads", "money", "searchhist", "research",
       "news", "osint", "dns", "scan", "audit", "whois", "ports",
@@ -10621,7 +10632,7 @@ LIST_ONELINERS: dict[str, str] = {
     "artifact": "saved artifacts: list, info, search bodies, send (or convert) one, export bundles",
     "goals": "goal classes board: goals by domain class, measured vs self-reported progress, briefing/review/focus",
     "careers": "career pipeline: applications by stage, next actions with due dates, stale/overdue called out",
-    "jobforge": "JobForge bridge: real job search, ranked matches and draft applications you send yourself — /jobforge search <words>",
+    "jobforge": "JobForge: real job search, ranked matches and draft applications you send yourself (embedded rung, no host needed) — /jobforge search <words>",
     "recruit": "recruitment: per-vacancy jobs with their own queue, scraper, stats and CV flow — tiered candidates on the /recruit status board",
     "ticket": "ticket relay: Discord tickets filed as GitHub issues, both ways — replies here go to the issue, issue comments come back here",
     "triage": "issue triage over tracked GitHub repos — mirror, duplicate groups, type + P0–P4, work rank, decisions you answer",
@@ -10805,6 +10816,7 @@ LIST_ONELINERS: dict[str, str] = {
     "alert": "price/money alerts: /alert add|list|remove|check|snooze|sync-bills",
     "balances": "unified money view across rails: /balances [rail…]",
     "fx": "currency conversion (fiat + crypto, free keyless rates): /fx 100 USD to NGN · /fx USD NGN · /fx list",
+    "tradingdesk": "live trading board: crypto, gold, naira FX and portfolio on one card — /tradingdesk (also /liveboard, /desk board)",
     "goal": "money goals: /goal add|list|done|snooze|remove",
     "insights": "native money analytics: /insights [days]",
     "subscriptions": "subscription auditor: /subscriptions [list | upcoming [days] | used <merchant> [YYYY-MM-DD] | cancel <merchant>]",

@@ -16283,7 +16283,8 @@ class PartnerRuntime(
                     return _async_ack
 
         if kind == "jobforge":
-            # JobForge bridge: Devon renders, JobForge owns job logic.
+            # JobForge two rungs: external JOBFORGE_URL host
+            # preferred, embedded in-process core otherwise.
             from ...social.chat.jobforge_bridge import handle_jobforge
             return handle_jobforge(command.tail or arg, chat_key=chat_key)
 
@@ -17809,6 +17810,13 @@ class PartnerRuntime(
             from ...finance.commands import control_fx
 
             return control_fx(command.tail or arg, context=self.context)
+        if kind == "tradingdesk":
+            # Live board (crypto/gold/naira FX/portfolio) reusing
+            # the /fx chain + /trade positions. Owner-only.
+            from ...finance.commands import control_tradingdesk
+
+            return control_tradingdesk(command.tail or arg,
+                                       context=self.context)
         if kind == "alert":
             # Price & money alerts: /alert add|list|remove|check
             from ...finance.commands import control_alert
@@ -19946,8 +19954,18 @@ class PartnerRuntime(
         if kind == "bet":
             return self._control_bet(command.tail or arg, chat_key=chat_key)
         if kind == "desk":
+            # /desk stays the betting desk; /desk board is the
+            # live trading board (/tradingdesk).
+            if (command.tail or arg or "").strip().lower() == "board":
+                from ...finance.commands import control_tradingdesk
+
+                return control_tradingdesk("", context=self.context)
             return self._control_desk(command.tail or arg, chat_key=chat_key)
         if kind == "markets":
+            if (command.tail or arg or "").strip().lower() == "board":
+                from ...finance.commands import control_tradingdesk
+
+                return control_tradingdesk("", context=self.context)
             return self._control_markets(command.tail or arg, chat_key=chat_key)
         if kind == "pattern":
             return self._control_pattern(command.tail or arg, chat_key=chat_key)
