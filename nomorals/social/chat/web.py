@@ -2397,29 +2397,74 @@ function readAloudChunks(text, maxLen) {
       if (cut < 40) cut = max;
       /* Never split a grapheme cluster:
        * surrogate pair, ZWJ sequence, flag
-       * pair, skin tone or combining mark --
-       * the whole cluster starts the next
-       * chunk, never a dangling half. */
-      while (cut > 40 && cut < s.length) {
-        var before = s.charCodeAt(cut - 1);
-        var after = s.charCodeAt(cut);
-        var after2 = cut + 1 < s.length
-          ? s.charCodeAt(cut + 1) : 0;
-        var splitPair = before >= 0xD800 &&
-          before <= 0xDBFF && after >= 0xDC00 &&
-          after <= 0xDFFF;
-        var zwj = before === 0x200D ||
-          after === 0x200D;
-        var flag = before >= 0xDDE6 &&
-          before <= 0xDDFF &&
-          s.charCodeAt(cut - 2) === 0xD83C &&
-          after === 0xD83C && after2 >= 0xDDE6 &&
-          after2 <= 0xDDFF;
-        var mark = /[\\u0300-\\u036F\\uFE00-\\uFE0F\\u20E3]/
-          .test(s.charAt(cut)) ||
-          (after === 0xD83C && after2 >= 0xDFFB &&
-           after2 <= 0xDFFF);
-        if (!splitPair && !zwj && !flag && !mark)
+       * pair, skin tone, combining mark,
+       * Indic conjunct, Hangul jamo syllable,
+       * tag flag, ZWNJ or prepend -- the
+       * whole cluster starts the next chunk,
+       * never a dangling half. */
+      while (cut > 1 && cut < s.length) {
+        var afterCp = s.codePointAt(cut);
+        var beforeCp = s.codePointAt(cut - 1);
+        if (beforeCp >= 0xDC00 &&
+            beforeCp <= 0xDFFF && cut >= 2) {
+          var pairCp = s.codePointAt(cut - 2);
+          if (pairCp > 0xFFFF) beforeCp = pairCp;
+        }
+        var afterCh =
+          String.fromCodePoint(afterCp);
+        var beforeCh =
+          String.fromCodePoint(beforeCp);
+        var splitPair = afterCp >= 0xDC00 &&
+          afterCp <= 0xDFFF;
+        var extend = /\\p{M}/u.test(afterCh) ||
+          afterCp === 0x200C ||
+          afterCp === 0x200D ||
+          (afterCp >= 0x1F3FB &&
+           afterCp <= 0x1F3FF) ||
+          (afterCp >= 0xE0020 &&
+           afterCp <= 0xE007F);
+        var linker = /[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}]/u.test(beforeCh) &&
+          /\\p{L}/u.test(afterCh);
+        var prepend =
+          /[\\u0600-\\u0605\\u06DD\\u070F\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}]/u.test(beforeCh);
+        var jamo = function (cp) {
+          if ((cp >= 0x1100 && cp <= 0x115F) ||
+              (cp >= 0xA960 && cp <= 0xA97C))
+            return "L";
+          if ((cp >= 0x1160 && cp <= 0x11A7) ||
+              (cp >= 0xD7B0 && cp <= 0xD7C6))
+            return "V";
+          if ((cp >= 0x11A8 && cp <= 0x11FF) ||
+              (cp >= 0xD7FB && cp <= 0xD7FF))
+            return "T";
+          if (cp >= 0xAC00 && cp <= 0xD7A3)
+            return "S";
+          return "";
+        };
+        var bj = jamo(beforeCp);
+        var aj = jamo(afterCp);
+        var hangul = !!(bj && aj) &&
+          (bj === "L" ||
+           ((bj === "V" || bj === "S") &&
+            (aj === "V" || aj === "T")) ||
+           (bj === "T" && aj === "T"));
+        var flag = false;
+        if (afterCp >= 0x1F1E6 &&
+            afterCp <= 0x1F1FF) {
+          var ri = 0;
+          var at = cut;
+          while (at >= 2) {
+            var cp = s.codePointAt(at - 2);
+            if (cp < 0x1F1E6 || cp > 0x1F1FF)
+              break;
+            ri++;
+            at -= 2;
+          }
+          flag = ri % 2 === 1;
+        }
+        if (!splitPair && !extend && !linker &&
+            !prepend && !hangul && !flag &&
+            beforeCp !== 0x200D)
           break;
         cut--;
       }
