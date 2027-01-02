@@ -2585,6 +2585,19 @@ function readAloudSpeechText(raw) {
         ? " " + lat + "," + lng + " " : whole;
     });
   text = text.replace(
+    /<((?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~]|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>/g,
+    function (whole, dest) {
+      if (typeof richAngleRelativeHref !==
+            "function" ||
+          !richAngleRelativeHref(dest)) {
+        return whole;
+      }
+      var spokenRel =
+        typeof richBareDest === "function"
+          ? richBareDest(dest) : dest;
+      return " " + spokenRel.trim() + " ";
+    });
+  text = text.replace(
     /<([A-Za-z0-9._%+-]+@[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>/gu,
     " $1 ");
   text = text.replace(
@@ -17355,14 +17368,21 @@ function extractEntryLinks(text) {
     });
   }
   masked = masked.replace(
-    /<((?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>|<mailto:([A-Za-z0-9._%+-]+(?:[ 	][A-Za-z0-9._%+-]+)*)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})|<([A-Za-z0-9._%+-]+[ \t][A-Za-z0-9._%+-]+(?:[ \t][A-Za-z0-9._%+-]+)*)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>/giu,
+    /<((?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>|<mailto:([A-Za-z0-9._%+-]+(?:[ 	][A-Za-z0-9._%+-]+)*)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})|<([A-Za-z0-9._%+-]+[ \t][A-Za-z0-9._%+-]+(?:[ \t][A-Za-z0-9._%+-]+)*)(?:\\@|\uE009@|@)([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*\.[\p{L}]{2,})>|<((?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~]|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>/giu,
     function (whole, dest, local, domain,
-          bareLocal, bareDomain) {
+          bareLocal, bareDomain, relDest) {
       if (dest) {
         var safeAngle = safeRichHref(
           decodeRichEntities(dest));
         if (safeAngle) add(safeAngle,
           richDestWords(safeAngle));
+      } else if (relDest !== undefined) {
+        var relHref =
+          typeof richAngleRelativeHref === "function"
+            ? richAngleRelativeHref(
+                decodeRichEntities(relDest)) : "";
+        if (!relHref) return whole;
+        add(relHref, richDestWords(relHref));
       } else {
         addMail((local || bareLocal) + "@" +
             (domain || bareDomain),
@@ -18745,7 +18765,7 @@ function richEscapedConstructAt(s, i) {
         "][" + m[2] + "]" };
   }
   if ((m = rest.match(
-      /^\\<((?:(?:https?|ftp):\/\/|mailto:|tel:|sms:|geo:)(?:\\.|[^<>\s\\]|[ \t]|\n(?![ \t]*\n)){1,500})\\?>/i))) {
+      /^\\<((?:(?:https?|ftp):\/\/|mailto:|tel:|sms:|geo:|\/(?![\/])|\.\.?\/|\?|[\w.-]+(?:\/|\.[A-Za-z0-9]|[?#]))(?:\\.|[^<>\s\\]|[ \t]|\n(?![ \t]*\n)){0,500})\\?>/i))) {
     return { length: m[0].length, image: false,
       label: richUnescapePunct(m[1]), autolink: true,
       text: "<" + richUnescapePunct(m[1]) + ">" };
@@ -18909,6 +18929,50 @@ function richRelativeHref(raw) {
     return "";
   }
   return s;
+}
+/* A relative angle autolink (</guide/start>,
+ * </guide/my page>, <guide.html>, <./guide>,
+ * <?page=2>, <guide#install>) links like its
+ * markdown form. The shape gate keeps a bare word
+ * and an HTML tag literal: a root path needs a
+ * second segment or a dot/query/fragment, so a
+ * closing tag (</b>) never mints a link, and a
+ * spaced form must already look like a path before
+ * the space, so tag attributes never ride. The
+ * href itself is the markdown angle encoding
+ * (spaces percent-encode) through richRelativeHref,
+ * so protocol-relative hosts, schemes and drive
+ * letters still refuse. */
+function richAngleRelativeHref(raw) {
+  var s = String(raw === undefined || raw === null
+    ? "" : raw).trim();
+  if (!s || s.length > 2000) return "";
+  var bare = typeof richBareDest === "function"
+    ? richBareDest(s) : s;
+  if (/^\/\//.test(bare) || /^#/.test(bare)) {
+    return "";
+  }
+  if (/^\/[\w-]+$/.test(bare)) return "";
+  var head = bare.split(/[ \t\r\n]/)[0];
+  var shaped =
+    /^\//.test(bare) || /^\.\.?\//.test(bare) ||
+    /^\?/.test(bare) ||
+    /^[^\/\s]+\/[^\/\s]/.test(head) ||
+    /^[\w.-]+\.[A-Za-z0-9]{1,10}(?:[?#]\S*)?$/
+      .test(head) ||
+    /^[\w.-]+[?#]\S+$/.test(head) ||
+    /^\.[\w-]+$/.test(head);
+  if (!shaped) return "";
+  if (/[ \t\r\n]/.test(bare) &&
+      !/^\//.test(bare) &&
+      !/^\.\.?\//.test(bare) &&
+      head.indexOf("/") === -1 &&
+      head.indexOf(".") === -1) {
+    return "";
+  }
+  return richRelativeHref(
+    typeof richAngleDest === "function"
+      ? richAngleDest(s) : s);
 }
 /* In-message heading anchors: a contents list
  * ([Install](#install)) jumps to the heading in the
@@ -20655,6 +20719,19 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (allowLinks &&
+        (m = rest.match(/^<((?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~]|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>/)) &&
+        typeof richAngleRelativeHref === "function") {
+      var relAngle = richAngleRelativeHref(
+        decodeRichEntities(m[1]));
+      if (relAngle) {
+        flush();
+        out.push({ type: "link", href: relAngle,
+          children: [{ type: "text",
+            text: richDestWords(relAngle) }] });
+        i += m[0].length; continue;
+      }
+    }
+    if (allowLinks &&
         (m = rest.match(/^(?:https?|ftp):\/\/[^\s<>"']+/i))) {
       var url = m[0];
       while (url && ".,;:!?".indexOf(url[url.length - 1]) !== -1 &&
@@ -20895,6 +20972,12 @@ function richTableAtomicAt(s, i) {
     }
     if ((m = rest.match(/^<((?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>/i)) &&
         safeRichHref(decodeRichEntities(m[1]))) {
+      return m[0].length;
+    }
+    if ((m = rest.match(/^<((?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~]|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+)>/) ) &&
+        typeof richAngleRelativeHref === "function" &&
+        richAngleRelativeHref(
+          decodeRichEntities(m[1]))) {
       return m[0].length;
     }
     if ((m = rest.match(
@@ -21555,7 +21638,7 @@ function extractRichAbbrevs(text, keepMarkers) {
     /* Destinations, addresses and tags are not prose:
      * a term inside them must not rewrite the href
      * or attribute it sits in. */
-    var protect = /(\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|<(?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+>|(?:https?|ftp):\/\/[^\s<>"']+|<[A-Za-z\/][^<>\n]*>)/g;
+    var protect = /(\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|<(?:(?:https?|ftp):\/\/|(?:tel|sms|geo):)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+>|<(?:\/|\.\.?\/|\?)(?:(?:(?:\\|\uE009)[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]\^_`{|}~])|[^<>\s\\]|[ \t]|\n(?![ \t]*\n))+>|(?:https?|ftp):\/\/[^\s<>"']+|<[A-Za-z\/][^<>\n]*>)/g;
     var out = "", last = 0, pm;
     while ((pm = protect.exec(masked)) !== null) {
       out += scanPlain(masked.slice(last, pm.index));
