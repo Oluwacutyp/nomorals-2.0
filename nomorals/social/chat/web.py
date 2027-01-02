@@ -10978,7 +10978,11 @@ function panelRowRefreshPlan(oldRows,newRows){
  * recomputes the labels and re-renders locally only when
  * one actually changed, so rows are never rebuilt (and
  * clicks/focus never eaten) when nothing aged. Junk
- * never renders. */
+ * never renders. The same tick tracks the calendar day
+ * in the chat timezone (dayAgePlan): left open across
+ * midnight, an idle chat kept calling yesterday "Today"
+ * in dividers, the search date filter and the activity
+ * buckets, so a real day change rebuilds once. */
 function timeLabelSignature(labels) {
   if (!Array.isArray(labels)) return "";
   return labels.filter(function (label) {
@@ -10996,6 +11000,25 @@ function timeLabelAgePlan(prevSignature, labels) {
       (typeof prevSignature === "string"
         ? prevSignature : null),
     signature: signature };
+}
+function cleanAgeDay(raw) {
+  if (typeof raw !== "string" || raw.length !== 10 ||
+      raw[4] !== "-" || raw[7] !== "-") return "";
+  for (var i = 0; i < 10; i++) {
+    if (i === 4 || i === 7) continue;
+    if (raw[i] < "0" || raw[i] > "9") return "";
+  }
+  var d = new Date(raw + "T00:00:00Z");
+  if (isNaN(d.getTime()) ||
+      d.toISOString().slice(0, 10) !== raw) return "";
+  return raw;
+}
+function dayAgePlan(prevDay, day) {
+  var prev = cleanAgeDay(prevDay);
+  var now = cleanAgeDay(day);
+  if (!now) return { render: false, day: prev };
+  if (!prev) return { render: false, day: now };
+  return { render: now !== prev, day: now };
 }
 /* labelage:end */
 /* documents-panel:start — pure documents panel logic,
@@ -20213,7 +20236,13 @@ setSchedState("Not scheduled: "+e.message+
 refreshScheduled();
 setInterval(refreshScheduled,30000);
 var timeLabelAgeSignature=null;
+var dayAgeDay=null;
 function timeLabelAgeTick(){var now=Date.now();
+var dayParts=stampParts(now/1000,tzName);
+var dayPlan=dayAgePlan(dayAgeDay,dayParts?dayParts.day:"");
+dayAgeDay=dayPlan.day;
+if(dayPlan.render){if(transcript.length)renderAll();
+renderScheduled();}
 var labels=visibleReminders(reminderList,syncFloor).map(function(item){return reminderLabel(item,now,presenceSynced);}).concat(scheduledCleanList(schedItems).map(function(item){return scheduledLabel(item,now,presenceSynced);}));
 var plan=timeLabelAgePlan(timeLabelAgeSignature,labels);
 timeLabelAgeSignature=plan.signature;
