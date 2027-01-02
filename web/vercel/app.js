@@ -2553,10 +2553,17 @@ function readAloudSpeechText(raw) {
     });
   text = text.replace(/<mailto:([^\s<>]+)>/gi, " $1 ");
   text = text.replace(
-    /<(?:tel|sms):(\+?[0-9][0-9().\-*]{2,31})(?:\?[^\s<>]*)?>/gi,
-    " $1 ");
+    /<(tel|sms):(\+?[0-9][0-9().\-*]{2,31})((?:;(?:ext=[0-9]{1,20}|phone-context=[^<>\s;]+))*)(?:\?[^\s<>]*)?>/gi,
+    function (whole, scheme, number, params) {
+      if (params &&
+          scheme.toLowerCase() === "sms") return whole;
+      var ext = /;ext=([0-9]{1,20})(?:;|$)/i
+        .exec(params || "");
+      return " " + number +
+        (ext ? " extension " + ext[1] : "") + " ";
+    });
   text = text.replace(
-    /<geo:(-?[0-9]+(?:\.[0-9]+)?),(-?[0-9]+(?:\.[0-9]+)?)(?:,[^<>\s]*)?(?:;u=[^<>\s]*)?(?:\?[^<>\s]*)?>/gi,
+    /<geo:(-?[0-9]+(?:\.[0-9]+)?),(-?[0-9]+(?:\.[0-9]+)?)(?:,[^<>\s]*)?(?:;(?:crs|u)=[^<>\s;]*)*(?:\?[^<>\s]*)?>/gi,
     function (whole, lat, lng) {
       return Math.abs(+lat) <= 90 &&
         Math.abs(+lng) <= 180
@@ -18704,25 +18711,45 @@ function safeRichHref(raw) {
   if (typeof richBareDest === "function") {
     s = richBareDest(s);
   }
+  /* A tel destination may carry its extension
+   * (;ext=89, RFC 3966) and phone-context; an sms
+   * destination carries a query instead. A
+   * non-numeric extension, a repeated parameter
+   * or a tel query refuses and stands literal. */
   var phone = s.match(
-    /^(tel|sms):(\+?[0-9](?:[0-9().\-*]|%20| ){2,40})(\?[A-Za-z0-9=&%+._~-]*)?$/i);
+    /^(tel|sms):(\+?[0-9](?:[0-9().\-*]|%20| ){2,40})((?:;(?:ext=[0-9]{1,20}|phone-context=(?:\+[0-9][0-9().\-]*|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)))*)(\?[A-Za-z0-9=&%+._~-]*)?$/i);
   if (phone &&
-      (phone[1].toLowerCase() === "sms" || !phone[3])) {
+      (phone[1].toLowerCase() === "sms"
+        ? !phone[3] : !phone[4]) &&
+      (phone[3].match(/;ext=/gi) || []).length <= 1 &&
+      (phone[3].match(/;phone-context=/gi) || [])
+        .length <= 1) {
     return phone[1].toLowerCase() + ":" +
       phone[2].replace(/%20| /g, "") +
-      (phone[3] || "");
+      phone[3].toLowerCase() +
+      (phone[4] || "");
   }
   /* A geo destination (RFC 5870) links like tel:
    * latitude/longitude in range, optional altitude,
-   * uncertainty and query; words or out-of-range
+   * coordinate system, uncertainty and query (crs
+   * and u in either order, rebuilt crs first);
+   * words or out-of-range
    * coordinates refuse and stand literal. */
   var geo = s.match(
-    /^geo:(-?[0-9]{1,3}(?:\.[0-9]+)?),(-?[0-9]{1,3}(?:\.[0-9]+)?)(?:,(-?[0-9]+(?:\.[0-9]+)?))?(?:;u=([0-9]+(?:\.[0-9]+)?))?(\?[A-Za-z0-9=&%+._~,-]*)?$/i);
+    /^geo:(-?[0-9]{1,3}(?:\.[0-9]+)?),(-?[0-9]{1,3}(?:\.[0-9]+)?)(?:,(-?[0-9]+(?:\.[0-9]+)?))?((?:;(?:crs=[A-Za-z0-9][A-Za-z0-9-]*|u=[0-9]+(?:\.[0-9]+)?))*)(\?[A-Za-z0-9=&%+._~,-]*)?$/i);
   if (geo && Math.abs(+geo[1]) <= 90 &&
-      Math.abs(+geo[2]) <= 180) {
+      Math.abs(+geo[2]) <= 180 &&
+      (geo[4].match(/;crs=/gi) || []).length <= 1 &&
+      (geo[4].match(/;u=/gi) || []).length <= 1) {
+    var geoCrs = /;crs=([A-Za-z0-9][A-Za-z0-9-]*)/i
+      .exec(geo[4]);
+    var geoU = /;u=([0-9]+(?:\.[0-9]+)?)/i
+      .exec(geo[4]);
     return "geo:" + geo[1] + "," + geo[2] +
       (geo[3] !== undefined ? "," + geo[3] : "") +
-      (geo[4] !== undefined ? ";u=" + geo[4] : "") +
+      (geoCrs ? ";crs=" + geoCrs[1].toLowerCase()
+        : "") +
+      (geoU ? ";u=" + geoU[1] : "") +
       (geo[5] || "");
   }
   if (!/^(?:https?|ftp):\/\/[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\u200C\u200D-]*[\p{L}\p{N}\p{M}])?)*(?::[0-9]{1,5})?(?:[/?#][^\s<>"'\\]*)?$/iu
