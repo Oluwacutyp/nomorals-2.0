@@ -2230,7 +2230,11 @@ function installOutcomePlan(outcome) {
  * credential), with markdown stripped for the ear. Fenced
  * code is announced and skipped, never read out; escaped
  * punctuation speaks as the punctuation, an escaped link
- * speaks its label words; deleted and
+ * speaks its label words; a used footnote speaks as
+ * "(footnote N)" with its notes at the end, never the raw
+ * [^id] markdown, an angle autolink speaks its address,
+ * underscore emphasis speaks its words, and a heading's
+ * closing hashes never speak; deleted and
  * attachment-only entries have nothing to listen to and say
  * so in words. Long replies are chunked at sentence bounds
  * so one entry speaks as one chain, not one huge utterance
@@ -2272,6 +2276,28 @@ function readAloudSpeechText(raw) {
         if (hit.autolink) return " link ";
         return hit.label;
       });
+  }
+  /* Footnotes speak the way render shows them: a
+   * used marker is "(footnote N)" numbered by first
+   * reference and the notes speak at the end, never
+   * the raw [^id] / [^id]: markdown. Runs before
+   * escape masking so an escaped marker stays
+   * literal, after code placeholdering so a marker
+   * in code stays literal, and the appended notes
+   * still pass through spoiler, link and code
+   * speech below. Unused or undefined forms stay
+   * literal words, exactly as rendered. */
+  if (typeof extractRichFootnotes === "function") {
+    var speechFn = extractRichFootnotes(text);
+    if (speechFn.notes.length) {
+      text = speechFn.text.replace(
+        /\\uE000([0-9]+)\\uE001/g, " (footnote $1)");
+      text += "\\n" + speechFn.notes.map(
+        function (note) {
+          return "Footnote " + note.num + ": " +
+            note.text;
+        }).join("\\n");
+    }
   }
   text = typeof richMaskEscapes === "function"
     ? richMaskEscapes(text)
@@ -2421,7 +2447,23 @@ function readAloudSpeechText(raw) {
       });
     text = text.replace(/\\[([^\\]]+)\\]\\([^)]*\\)/g, "$1");
   }
-  text = text.replace(/https?:\/\/[^\s)]+/g, "link");
+  /* An angle autolink speaks its address, like an
+   * empty-label link; left alone the tag strip
+   * below would drop it from speech entirely. An
+   * angle destination was already consumed by the
+   * label scan above, so what remains here is a
+   * standalone address the reader can hear. */
+  text = text.replace(
+    /<((?:https?|ftp):\\/\\/[^\\s<>]+)>/gi,
+    function (whole, dest) {
+      return " " + dest.replace(
+        /^(?:https?|ftp):\\/\\//i, "") + " ";
+    });
+  text = text.replace(/<mailto:([^\\s<>]+)>/gi, " $1 ");
+  text = text.replace(
+    /<([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})>/g,
+    " $1 ");
+  text = text.replace(/https?:\\/\\/[^\\s)]+/g, "link");
   text = text.replace(/``([\\s\\S]*?)``/g, "$1");
   text = text.replace(/`([^`]+)`/g, "$1");
   text = text.replace(/<[^>]+>/g, " ");
@@ -2453,7 +2495,14 @@ function readAloudSpeechText(raw) {
         (/^\s{0,3}(=+|-+)\s*$/.test(
           allLines[lineIdx + 1] || "") &&
           !!s && !/^[-*+]\s/.test(s));
-      s = s.replace(/^#{1,6}\s+/, "");
+      var wasAtx = /^#{1,6}\\s+/.test(s);
+      s = s.replace(/^#{1,6}\\s+/, "");
+      if (wasAtx) {
+        /* Closing hashes are markdown furniture,
+         * not words: "## Title ##" speaks "Title",
+         * while a #tag and C# stay spoken. */
+        s = s.replace(/\\s+#+[ \\t]*$/, "");
+      }
       if (wasHead) {
         s = s.replace(
           /\s+\{(?:[#.][^{}]*|[^{}]*\s[#.][^{}]*)\}\s*$/,
@@ -2466,8 +2515,10 @@ function readAloudSpeechText(raw) {
       return s;
     });
   text = lines.join(". ");
-  text = text.replace(/\*\*([^*]+)\*\*/g, "$1")
+  text = text.replace(/\\*\\*([^*]+)\\*\\*/g, "$1")
+    .replace(/___([^_]+)___/g, "$1")
     .replace(/__([^_]+)__/g, "$1")
+    .replace(/(^|[^\\w])_([^_\\n]+?)_(?!\\w)/g, "$1$2")
     .replace(/~~([^~]+)~~/g, "$1")
     .replace(/==(?![=\s])([^=\\n]*?[^\s=])==(?!=)/g,
       "$1")
