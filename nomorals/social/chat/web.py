@@ -578,7 +578,9 @@ button.mediaopen{background:none;border:none;padding:0;cursor:zoom-in;display:bl
 button.mediaopen:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #lightbox{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:max(16px,env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) max(16px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));box-sizing:border-box}
 #lightbox[hidden]{display:none}
-#lightboximg{max-width:100%;max-height:78vh;object-fit:contain;border-radius:8px}
+#lightboxstage{max-width:100%;max-height:78vh;overflow:auto;display:flex;overscroll-behavior:contain}
+#lightboximg{max-width:100%;max-height:78vh;object-fit:contain;border-radius:8px;cursor:zoom-in;margin:auto}
+#lightboximg.zoomed{max-width:none;max-height:none;cursor:zoom-out}
 #lightboxstatus{color:#e8edf2}
 #lightboxcaption{color:#e8edf2;text-align:center;white-space:pre-wrap;word-break:break-word;max-width:90vw}
 #lightboxbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
@@ -17887,6 +17889,22 @@ function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
     ?Math.floor(curIndex):0;
   at=Math.max(0,Math.min(at,items.length-1));
   return {action:"move",index:at,prune:prune};}
+function lightboxZoomPlan(current,action){
+  var level=(current===2||current===3)?current:1;
+  if(action==="in")return Math.min(3,level+1);
+  if(action==="out")return Math.max(1,level-1);
+  if(action==="toggle")return level>1?1:2;
+  if(action==="reset")return 1;
+  return level;}
+function lightboxZoomWidth(fitWidth,level){
+  if(level!==2&&level!==3)return "";
+  if(typeof fitWidth!=="number"||!isFinite(fitWidth)||
+      fitWidth<=0)return "";
+  return Math.round(fitWidth*level)+"px";}
+function lightboxZoomLabel(level){
+  if(level===2)return "Zoom 2×";
+  if(level===3)return "Zoom 3×";
+  return "Zoom";}
 /* lightbox:end */
 
 /* inlineplayer:start — pure logic, identical in both UIs */
@@ -18068,13 +18086,17 @@ function panelCacheLive(id,entries,floor){
     panelCacheLiveIds(entries,floor)[id]===true;}
 /* panelcache:end */
 
-var lightboxState={list:[],index:-1,urls:{},returnFocus:null,seq:0};
+var lightboxState={list:[],index:-1,urls:{},returnFocus:null,seq:0,zoom:1,zoomFit:0};
 function ensureLightbox(){var box=document.getElementById("lightbox");
 if(box)return box;
 box=document.createElement("div");box.id="lightbox";box.hidden=true;
 box.setAttribute("role","dialog");box.setAttribute("aria-modal","true");
 box.setAttribute("aria-label","Image viewer");
+var stage=document.createElement("div");stage.id="lightboxstage";
 var img=document.createElement("img");img.id="lightboximg";
+img.title="Click to zoom";stage.appendChild(img);
+img.onclick=function(){setLightboxZoom("toggle");};
+stage.onclick=function(ev){if(ev.target===stage)closeLightbox();};
 var status=document.createElement("div");status.id="lightboxstatus";
 var caption=document.createElement("div");caption.id="lightboxcaption";
 var bar=document.createElement("div");bar.id="lightboxbar";
@@ -18087,11 +18109,13 @@ var counter=document.createElement("span");counter.id="lightboxcounter";
 bar.appendChild(counter);
 btn("lightboxnext","Next ›","Next image").onclick=function(){
 lightboxShow(lightboxStep(lightboxState.index,1,lightboxState.list.length));};
+btn("lightboxzoom","Zoom","Zoom this image").onclick=function(){
+setLightboxZoom("toggle");};
 var dl=document.createElement("a");dl.id="lightboxdownload";
 dl.className="lightboxbtn";dl.textContent="Download";
 dl.setAttribute("aria-label","Download this image");bar.appendChild(dl);
 btn("lightboxclose","Close ✕","Close image viewer").onclick=closeLightbox;
-box.appendChild(img);box.appendChild(status);
+box.appendChild(stage);box.appendChild(status);
 box.appendChild(caption);box.appendChild(bar);
 box.addEventListener("click",function(ev){
 if(ev.target===box)closeLightbox();});
@@ -18101,6 +18125,12 @@ else if(ev.key==="ArrowLeft"){ev.preventDefault();
 lightboxShow(lightboxStep(lightboxState.index,-1,lightboxState.list.length));}
 else if(ev.key==="ArrowRight"){ev.preventDefault();
 lightboxShow(lightboxStep(lightboxState.index,1,lightboxState.list.length));}
+else if(ev.key==="+"||ev.key==="="){ev.preventDefault();
+setLightboxZoom("in");}
+else if(ev.key==="-"||ev.key==="_"){ev.preventDefault();
+setLightboxZoom("out");}
+else if(ev.key==="0"){ev.preventDefault();
+setLightboxZoom("reset");}
 else if(ev.key==="Tab"){var f=box.querySelectorAll("button,a[href]");
 if(!f.length)return;var first=f[0],last=f[f.length-1];
 if(ev.shiftKey&&document.activeElement===first){
@@ -18108,9 +18138,32 @@ ev.preventDefault();last.focus();}
 else if(!ev.shiftKey&&document.activeElement===last){
 ev.preventDefault();first.focus();}}});
 document.body.appendChild(box);return box;}
+function paintLightboxZoom(){var img=document.getElementById("lightboximg");
+var btn=document.getElementById("lightboxzoom");if(!img||!btn)return;
+var level=lightboxState.zoom;
+img.classList.toggle("zoomed",level>1);
+img.style.width=lightboxZoomWidth(lightboxState.zoomFit,level);
+btn.textContent=lightboxZoomLabel(level);
+btn.setAttribute("aria-pressed",level>1?"true":"false");
+btn.disabled=!!img.hidden;}
+function resetLightboxZoom(){lightboxState.zoom=1;lightboxState.zoomFit=0;
+var stage=document.getElementById("lightboxstage");
+if(stage){stage.scrollLeft=0;stage.scrollTop=0;}
+paintLightboxZoom();}
+function setLightboxZoom(action){var img=document.getElementById("lightboximg");
+if(!img||img.hidden)return;
+if(lightboxState.zoom===1)lightboxState.zoomFit=img.clientWidth;
+lightboxState.zoom=lightboxZoomPlan(lightboxState.zoom,action);
+paintLightboxZoom();
+var stage=document.getElementById("lightboxstage");
+if(stage&&lightboxState.zoom>1){
+stage.scrollLeft=Math.max(0,(img.clientWidth-stage.clientWidth)/2);
+stage.scrollTop=Math.max(0,(img.clientHeight-stage.clientHeight)/2);}
+else if(stage){stage.scrollLeft=0;stage.scrollTop=0;}}
 function lightboxShow(index){var list=lightboxState.list;
 if(index<0||index>=list.length)return;
 lightboxState.index=index;var m=list[index];
+resetLightboxZoom();
 var seq=++lightboxState.seq;
 var img=document.getElementById("lightboximg");
 var status=document.getElementById("lightboxstatus");
@@ -18124,8 +18177,8 @@ img.alt=lightboxCaption(m);dl.removeAttribute("href");
 dl.download=lightboxDownloadName(m);
 var cached=lightboxState.urls[m.id];
 if(cached){img.src=cached;img.hidden=false;
-status.textContent="";dl.href=cached;return;}
-img.hidden=true;img.removeAttribute("src");
+status.textContent="";dl.href=cached;paintLightboxZoom();return;}
+img.hidden=true;img.removeAttribute("src");paintLightboxZoom();
 status.textContent="Loading "+m.name+"…";
 var headers={};if(tok())headers["X-Console-Token"]=tok();
 fetch("/console/media?id="+encodeURIComponent(m.id),{headers:headers})
@@ -18137,9 +18190,9 @@ if(!r.ok)throw new Error(r.status===410?
 "console answered "+r.status);return r.blob();})
 .then(function(b){if(seq!==lightboxState.seq)return;
 var url=URL.createObjectURL(b);lightboxState.urls[m.id]=url;
-img.src=url;img.hidden=false;status.textContent="";dl.href=url;})
+img.src=url;img.hidden=false;status.textContent="";dl.href=url;paintLightboxZoom();})
 .catch(function(e){if(seq!==lightboxState.seq)return;
-img.hidden=true;
+img.hidden=true;paintLightboxZoom();
 status.textContent="Image unavailable: "+e.message;});}
 function openLightbox(mediaId,opener){
 var list=lightboxImages(transcript,presenceSynced);var index=-1;
@@ -18194,6 +18247,7 @@ document.getElementById("lightboxprev").disabled=list.length<2;
 document.getElementById("lightboxnext").disabled=list.length<2;}
 function closeLightbox(){var box=document.getElementById("lightbox");
 if(!box||box.hidden)return;box.hidden=true;lightboxState.seq+=1;
+resetLightboxZoom();
 var back=lightboxState.returnFocus;lightboxState.returnFocus=null;
 if(back&&back.focus&&back.isConnected!==false)back.focus();
 else{var composer=document.getElementById("text");

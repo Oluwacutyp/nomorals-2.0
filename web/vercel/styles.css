@@ -715,8 +715,14 @@ h6.chat-rich-heading { font-size: 1.02em; }
     max(16px, env(safe-area-inset-left, 0px));
   box-sizing: border-box; }
 .chat-lightbox[hidden] { display: none; }
+.chat-lightbox-stage { max-width: 100%;
+  max-height: 78vh; overflow: auto; display: flex;
+  overscroll-behavior: contain; }
 .chat-lightbox-img { max-width: 100%; max-height: 78vh;
-  object-fit: contain; border-radius: 8px; }
+  object-fit: contain; border-radius: 8px;
+  cursor: zoom-in; margin: auto; }
+.chat-lightbox-img-zoomed { max-width: none;
+  max-height: none; cursor: zoom-out; }
 .chat-lightbox-status { color: #e8edf2; }
 .chat-lightbox-caption { color: #e8edf2; text-align: center;
   white-space: pre-wrap; word-break: break-word; max-width: 90vw; }

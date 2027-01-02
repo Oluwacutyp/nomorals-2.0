@@ -18412,6 +18412,22 @@ function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
     ?Math.floor(curIndex):0;
   at=Math.max(0,Math.min(at,items.length-1));
   return {action:"move",index:at,prune:prune};}
+function lightboxZoomPlan(current,action){
+  var level=(current===2||current===3)?current:1;
+  if(action==="in")return Math.min(3,level+1);
+  if(action==="out")return Math.max(1,level-1);
+  if(action==="toggle")return level>1?1:2;
+  if(action==="reset")return 1;
+  return level;}
+function lightboxZoomWidth(fitWidth,level){
+  if(level!==2&&level!==3)return "";
+  if(typeof fitWidth!=="number"||!isFinite(fitWidth)||
+      fitWidth<=0)return "";
+  return Math.round(fitWidth*level)+"px";}
+function lightboxZoomLabel(level){
+  if(level===2)return "Zoom 2×";
+  if(level===3)return "Zoom 3×";
+  return "Zoom";}
 /* lightbox:end */
 
 /* inlineplayer:start — pure logic, identical in both UIs */
@@ -18664,7 +18680,7 @@ function panelCacheLive(id,entries,floor){
     inlinePlayerStash = {};
   }
   var lightboxState = { list: [], index: -1, urls: {},
-    returnFocus: null, seq: 0 };
+    returnFocus: null, seq: 0, zoom: 1, zoomFit: 0 };
   function lightboxEl() { return $("chat-lightbox"); }
   function ensureLightbox() {
     var box = lightboxEl();
@@ -18675,8 +18691,16 @@ function panelCacheLive(id,entries,floor){
     box.setAttribute("role", "dialog");
     box.setAttribute("aria-modal", "true");
     box.setAttribute("aria-label", "Image viewer");
+    var stage = el("div", "chat-lightbox-stage");
+    stage.id = "chat-lightbox-stage";
     var img = el("img", "chat-lightbox-img");
     img.id = "chat-lightbox-img";
+    img.title = "Click to zoom";
+    stage.appendChild(img);
+    img.addEventListener("click", function () {
+      setLightboxZoom("toggle"); });
+    stage.addEventListener("click", function (ev) {
+      if (ev.target === stage) closeLightbox(); });
     var status = el("div", "chat-lightbox-status");
     status.id = "chat-lightbox-status";
     var bar = el("div", "chat-lightbox-bar");
@@ -18697,6 +18721,9 @@ function panelCacheLive(id,entries,floor){
       .addEventListener("click", function () {
         lightboxShow(lightboxStep(lightboxState.index, 1,
           lightboxState.list.length)); });
+    btn("chat-lightbox-zoom", "Zoom", "Zoom this image")
+      .addEventListener("click", function () {
+        setLightboxZoom("toggle"); });
     var dl = el("a", "chat-lightbox-btn", "Download");
     dl.id = "chat-lightbox-download";
     dl.setAttribute("aria-label", "Download this image");
@@ -18705,7 +18732,7 @@ function panelCacheLive(id,entries,floor){
       .addEventListener("click", closeLightbox);
     var caption = el("div", "chat-lightbox-caption");
     caption.id = "chat-lightbox-caption";
-    box.appendChild(img); box.appendChild(status);
+    box.appendChild(stage); box.appendChild(status);
     box.appendChild(caption); box.appendChild(bar);
     box.addEventListener("click", function (ev) {
       if (ev.target === box) closeLightbox(); });
@@ -18717,6 +18744,12 @@ function panelCacheLive(id,entries,floor){
       else if (ev.key === "ArrowRight") { ev.preventDefault();
         lightboxShow(lightboxStep(lightboxState.index, 1,
           lightboxState.list.length)); }
+      else if (ev.key === "+" || ev.key === "=") {
+        ev.preventDefault(); setLightboxZoom("in"); }
+      else if (ev.key === "-" || ev.key === "_") {
+        ev.preventDefault(); setLightboxZoom("out"); }
+      else if (ev.key === "0") {
+        ev.preventDefault(); setLightboxZoom("reset"); }
       else if (ev.key === "Tab") {
         var focusables = box.querySelectorAll(
           "button, a[href]");
@@ -18731,11 +18764,51 @@ function panelCacheLive(id,entries,floor){
     document.body.appendChild(box);
     return box;
   }
+  function paintLightboxZoom() {
+    var img = $("chat-lightbox-img");
+    var btn = $("chat-lightbox-zoom");
+    if (!img || !btn) return;
+    var level = lightboxState.zoom;
+    img.classList.toggle(
+      "chat-lightbox-img-zoomed", level > 1);
+    img.style.width = lightboxZoomWidth(
+      lightboxState.zoomFit, level);
+    btn.textContent = lightboxZoomLabel(level);
+    btn.setAttribute("aria-pressed",
+      level > 1 ? "true" : "false");
+    btn.disabled = !!img.hidden;
+  }
+  function resetLightboxZoom() {
+    lightboxState.zoom = 1;
+    lightboxState.zoomFit = 0;
+    var stage = $("chat-lightbox-stage");
+    if (stage) {
+      stage.scrollLeft = 0; stage.scrollTop = 0; }
+    paintLightboxZoom();
+  }
+  function setLightboxZoom(action) {
+    var img = $("chat-lightbox-img");
+    if (!img || img.hidden) return;
+    if (lightboxState.zoom === 1)
+      lightboxState.zoomFit = img.clientWidth;
+    lightboxState.zoom = lightboxZoomPlan(
+      lightboxState.zoom, action);
+    paintLightboxZoom();
+    var stage = $("chat-lightbox-stage");
+    if (stage && lightboxState.zoom > 1) {
+      stage.scrollLeft = Math.max(0,
+        (img.clientWidth - stage.clientWidth) / 2);
+      stage.scrollTop = Math.max(0,
+        (img.clientHeight - stage.clientHeight) / 2);
+    } else if (stage) {
+      stage.scrollLeft = 0; stage.scrollTop = 0; }
+  }
   function lightboxShow(index) {
     var list = lightboxState.list;
     if (index < 0 || index >= list.length) return;
     lightboxState.index = index;
     var m = list[index];
+    resetLightboxZoom();
     var seq = ++lightboxState.seq;
     var img = $("chat-lightbox-img");
     var status = $("chat-lightbox-status");
@@ -18751,9 +18824,11 @@ function panelCacheLive(id,entries,floor){
     var cached = lightboxState.urls[m.id];
     if (cached) {
       img.src = cached; img.hidden = false;
-      status.textContent = ""; dl.href = cached; return;
+      status.textContent = ""; dl.href = cached;
+      paintLightboxZoom(); return;
     }
     img.hidden = true; img.removeAttribute("src");
+    paintLightboxZoom();
     status.textContent = "Loading " + m.name + "…";
     apiBlob("/console/media?id=" + encodeURIComponent(m.id))
       .then(function (blob) {
@@ -18762,10 +18837,12 @@ function panelCacheLive(id,entries,floor){
         lightboxState.urls[m.id] = url;
         img.src = url; img.hidden = false;
         status.textContent = ""; dl.href = url;
+        paintLightboxZoom();
       })
       .catch(function (err) {
         if (seq !== lightboxState.seq) return;
         img.hidden = true;
+        paintLightboxZoom();
         status.textContent = "Image unavailable: " + err.message;
       });
   }
@@ -18844,6 +18921,7 @@ function panelCacheLive(id,entries,floor){
     if (!box || box.hidden) return;
     box.hidden = true;
     lightboxState.seq += 1;
+    resetLightboxZoom();
     var back = lightboxState.returnFocus;
     lightboxState.returnFocus = null;
     if (back && back.focus && back.isConnected !== false)
