@@ -443,6 +443,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -1125,7 +1126,7 @@ function cleanDraftDeviceName(raw) {
   }
   if (/\p{Nd}{7,}/u.test(label)) return "";
   if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session|pairing[-_ ]?code|login[-_ ]?code)[\s\\u001c-\\u001f\\u0085]*[:=]/i
-      .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "")
+      .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").normalize("NFKC").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[аеорсхуіѕјһктвмнαεικνορτυχϲηπμωβɡıɑɔſʋօոհց]/g, function (c) { var m = "аaеeоoрpсcхxуyіiѕsјjһhкkтtвbмmнhαaεeιiκkνvοoρpτtυuχxϲcηnπnμuωwβbɡgıiɑaɔoſsʋvօoոnհhցg"; return m.charAt(m.indexOf(c) + 1); })
         .replace(/[\\uff1a\\uff1d]/g, "="))) return "";
   return label;
 }
@@ -4844,7 +4845,7 @@ function searchDeepLinkCleanQuery(raw) {
     if (c < 32 || c === 127) return "";
   }
   if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session)[\s\\u001c-\\u001f\\u0085]*[:=]/i
-      .test(q.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").replace(/[\\uff1a\\uff1d]/g, "="))) return "";
+      .test(q.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").normalize("NFKC").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[аеорсхуіѕјһктвмнαεικνορτυχϲηπμωβɡıɑɔſʋօոհց]/g, function (c) { var m = "аaеeоoрpсcхxуyіiѕsјjһhкkтtвbмmнhαaεeιiκkνvοoρpτtυuχxϲcηnπnμuωwβbɡgıiɑaɔoſsʋvօoոnհhցg"; return m.charAt(m.indexOf(c) + 1); }).replace(/[\\uff1a\\uff1d]/g, "="))) return "";
   return q;
 }
 function searchDeepLinkCleanDay(raw) {
@@ -5258,7 +5259,7 @@ function browserDeepLinkClean(raw) {
   }
   if (key.indexOf("://") >= 0) return "";
   if (/(token|password|passwd|secret|api[_ -]?key|bearer|authorization|cookie)[\s\\u001c-\\u001f\\u0085]*[:=]/i
-      .test(key.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").replace(/[\\uff1a\\uff1d]/g, "="))) return "";
+      .test(key.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").normalize("NFKC").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[аеорсхуіѕјһктвмнαεικνορτυχϲηπμωβɡıɑɔſʋօոհց]/g, function (c) { var m = "аaеeоoрpсcхxуyіiѕsјjһhкkтtвbмmнhαaεeιiκkνvοoρpτtυuχxϲcηnπnμuωwβbɡgıiɑaɔoſsʋvօoոnհhցg"; return m.charAt(m.indexOf(c) + 1); }).replace(/[\\uff1a\\uff1d]/g, "="))) return "";
   return key;
 }
 function browserDeepLinkDecode(raw) {
@@ -5419,7 +5420,7 @@ function pairDeepLinkCleanLabel(raw) {
     return "";
   }
   if (/(token|password|passwd|secret|api[_ -]?key|bearer|authorization|cookie|pairing[_ -]?code|login[_ -]?code)[\s\\u001c-\\u001f\\u0085]*[:=]/i
-      .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").replace(/[\\uff1a\\uff1d]/g, "="))) return "";
+      .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").normalize("NFKC").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[аеорсхуіѕјһктвмнαεικνορτυχϲηπμωβɡıɑɔſʋօոհց]/g, function (c) { var m = "аaеeоoрpсcхxуyіiѕsјjһhкkтtвbмmнhαaεeιiκkνvοoρpτtυuχxϲcηnπnμuωwβbɡgıiɑaɔoſsʋvօoոnհhցg"; return m.charAt(m.indexOf(c) + 1); }).replace(/[\\uff1a\\uff1d]/g, "="))) return "";
   return label;
 }
 function pairDeepLinkKey(account) {
@@ -5687,6 +5688,8 @@ function hashHistoryCleanHash(raw) {
         return code < 128
           ? String.fromCharCode(code) : m;
       });
+  try { hashProbe = decodeURIComponent(hashProbe); } catch (e) {}
+  hashProbe = hashProbe.normalize("NFKC").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[аеорсхуіѕјһктвмнαεικνορτυχϲηπμωβɡıɑɔſʋօոհց]/g, function (c) { var m = "аaеeоoрpсcхxуyіiѕsјjһhкkтtвbмmнhαaεeιiκkνvοoρpτtυuχxϲcηnπnμuωwβbɡgıiɑaɔoſsʋvօoոnհhցg"; return m.charAt(m.indexOf(c) + 1); });
   if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session)(?:[\\s\\u0000-\\u001f\\u007f\\u0085]|%20|%09|%0a|%0b|%0c|%0d|%1c|%1d|%1e|%1f|%c2%85|%c2%a0)*[:=]/i
       .test(hashProbe)) return "";
   return raw;
@@ -6075,7 +6078,7 @@ function deviceLabelFor(device, presenceRaw) {
     }
     if (/\p{Nd}{7,}/u.test(label)) return;
     if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session|pairing[-_ ]?code|login[-_ ]?code)[\s\\u001c-\\u001f\\u0085]*[:=]/i
-        .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "")
+        .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").normalize("NFKC").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[аеорсхуіѕјһктвмнαεικνορτυχϲηπμωβɡıɑɔſʋօոհց]/g, function (c) { var m = "аaеeоoрpсcхxуyіiѕsјjһhкkтtвbмmнhαaεeιiκkνvοoρpτtυuχxϲcηnπnμuωwβbɡgıiɑaɔoſsʋvօoոnհhցg"; return m.charAt(m.indexOf(c) + 1); })
           .replace(/[\\uff1a\\uff1d]/g, "="))) return;
     var ts = typeof entry.last_seen === "number" &&
       isFinite(entry.last_seen)
@@ -6187,7 +6190,7 @@ function cleanDeviceLabel(raw) {
       /\p{Nd}{7,}/u.test(label) ||
       /^\S{20,}$/.test(label)) return "";
   if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session|pairing[-_ ]?code|login[-_ ]?code)[\s\\u001c-\\u001f\\u0085]*[:=]/i
-      .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "")
+      .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").normalize("NFKC").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[аеорсхуіѕјһктвмнαεικνορτυχϲηπμωβɡıɑɔſʋօոհց]/g, function (c) { var m = "аaеeоoрpсcхxуyіiѕsјjһhкkтtвbмmнhαaεeιiκkνvοoρpτtυuχxϲcηnπnμuωwβbɡgıiɑaɔoſsʋvօoոnհhցg"; return m.charAt(m.indexOf(c) + 1); })
         .replace(/[\\uff1a\\uff1d]/g, "="))) return "";
   return label;
 }
@@ -14662,7 +14665,7 @@ function cleanHomeDeviceName(raw) {
   }
   if (/\p{Nd}{7,}/u.test(label)) return "";
   if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session|pairing[-_ ]?code|login[-_ ]?code)[\s\\u001c-\\u001f\\u0085]*[:=]/i
-      .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "")
+      .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").normalize("NFKC").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[аеорсхуіѕјһктвмнαεικνορτυχϲηπμωβɡıɑɔſʋօոհց]/g, function (c) { var m = "аaеeоoрpсcхxуyіiѕsјjһhкkтtвbмmнhαaεeιiκkνvοoρpτtυuχxϲcηnπnμuωwβbɡgıiɑaɔoſsʋvօoոnհhցg"; return m.charAt(m.indexOf(c) + 1); })
         .replace(/[\\uff1a\\uff1d]/g, "="))) return "";
   return label;
 }
@@ -14955,7 +14958,7 @@ function cleanExportDeviceName(raw) {
   }
   if (/\p{Nd}{7,}/u.test(label)) return "";
   if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session|pairing[-_ ]?code|login[-_ ]?code)[\s\\u001c-\\u001f\\u0085]*[:=]/i
-      .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "")
+      .test(label.replace(/[\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]/g, "").normalize("NFKC").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[аеорсхуіѕјһктвмнαεικνορτυχϲηπμωβɡıɑɔſʋօոհց]/g, function (c) { var m = "аaеeоoрpсcхxуyіiѕsјjһhкkтtвbмmнhαaεeιiκkνvοoρpτtυuχxϲcηnπnμuωwβbɡgıiɑaɔoſsʋvօoոnհhցg"; return m.charAt(m.indexOf(c) + 1); })
         .replace(/[\\uff1a\\uff1d]/g, "="))) return "";
   return label;
 }
@@ -26907,6 +26910,31 @@ _FAVOURITE_FORMAT_RE = re.compile(
 _FAVOURITE_PHONE_RE = re.compile(
     r"^[+0-9][0-9 .()-]{6,}$")
 
+_CREDENTIAL_LOOKALIKES = str.maketrans({
+    'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'х': 'x', 'у': 'y', 'і': 'i', 'ѕ': 's', 'ј': 'j', 'һ': 'h', 'к': 'k', 'т': 't', 'в': 'b', 'м': 'm', 'н': 'h', 'α': 'a', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x', 'ϲ': 'c', 'η': 'n', 'π': 'n', 'μ': 'u', 'ω': 'w', 'β': 'b', 'ɡ': 'g', 'ı': 'i', 'ɑ': 'a', 'ɔ': 'o', 'ſ': 's', 'ʋ': 'v', 'օ': 'o', 'ո': 'n', 'հ': 'h', 'ց': 'g'})
+
+
+def _credential_probe(label: str) -> str:
+    """Label as a reader sees it: format
+    characters stripped, NFKC-folded
+    (fullwidth/math/circled letters),
+    accents stripped, Cyrillic/Greek
+    lookalikes read as Latin, fullwidth
+    separators as '='. Probe only; the
+    honest label is returned unchanged."""
+    probe = _FAVOURITE_FORMAT_RE.sub("", label)
+    probe = unicodedata.normalize(
+        "NFKC", probe).lower()
+    probe = unicodedata.normalize(
+        "NFD", probe)
+    probe = "".join(
+        c for c in probe
+        if not unicodedata.combining(c))
+    probe = probe.translate(
+        _CREDENTIAL_LOOKALIKES)
+    return probe.replace("\uff1a", "=")\
+        .replace("\uff1d", "=")
+
 
 def _favourite_label(raw: str, *, cap: int,
                      extra_bad: str = "") -> str:
@@ -26926,9 +26954,7 @@ def _favourite_label(raw: str, *, cap: int,
         return ""
     if extra_bad and _FAVOURITE_PHONE_RE.match(label):
         return ""
-    probe = _FAVOURITE_FORMAT_RE.sub("", label)
-    probe = probe.replace("\uff1a", "=")\
-        .replace("\uff1d", "=")
+    probe = _credential_probe(label)
     if _FAVOURITE_CREDENTIAL_RE.search(probe):
         return ""
     return label
@@ -27102,9 +27128,7 @@ def _clean_device_label(raw: Any) -> str:
             re.search(r"\d{7,}", label) or \
             re.fullmatch(r"\S{20,}", label):
         return ""
-    probe = _FAVOURITE_FORMAT_RE.sub("", label)
-    probe = probe.replace("\uff1a", "=")\
-        .replace("\uff1d", "=")
+    probe = _credential_probe(label)
     if _FAVOURITE_CREDENTIAL_RE.search(probe) or \
             re.search(r"session\s*[:=]", probe,
                       re.IGNORECASE):
