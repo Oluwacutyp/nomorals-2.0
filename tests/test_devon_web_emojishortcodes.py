@@ -13,7 +13,8 @@ the regional-indicator flag, and a ``skin-tone-N``
 shortcode right after an emoji applies its modifier.
 Unknown names, clock times, code spans and escaped
 colons stay literal; speech speaks the emoji instead
-of the mangled name. Raw text is unmutated.
+of the mangled name, and the links panel lists the
+visible emoji label. Raw text is unmutated.
 """
 import json
 import pathlib
@@ -154,7 +155,7 @@ console.log(JSON.stringify(out));
         self.assertEqual(
             d["inLink"]["links"],
             [{"href": "https://example.com/x",
-              "label": ":rocket: launch"}])
+              "label": "\U0001F680 launch"}])
         self.assertEqual(
             d["inSpoiler"]["flat"],
             "\U0001F680 secret end")

@@ -16992,13 +16992,140 @@ function extractEntryLinks(text) {
         !/[\\s|]$/.test(inner) ? " " : whole;
     });
   var out = [], seen = Object.create(null);
+  /* Footnote definitions visible in this message:
+   * a defined marker in a label is machinery, an
+   * undefined one renders literal and stays. */
+  var panelFootnoteIds = Object.create(null);
+  s.split("\\n").forEach(function (line) {
+    var bare = typeof richQuoteBare === "function"
+      ? richQuoteBare(line) : line;
+    var fm = bare.match(
+      /^\\s{0,3}\\[\\^([^\\]\\s]{1,50})\\]:[ \\t]+\\S/);
+    if (fm) {
+      panelFootnoteIds[fm[1].toLowerCase()] = true;
+    }
+  });
+  /* A panel label lists the words the reader saw,
+   * not the machinery that produced them: maths
+   * as its rendered text, a defined footnote
+   * marker dropped, emoji shortcodes expanded,
+   * emphasis/marks and safe inline HTML stripped
+   * to their words.  Code placeholders ride
+   * through untouched and restore literal in
+   * add() below; escaped characters park before
+   * every pass and restore literal after, so
+   * \\*not emph\\* and \\:smile: stay literal.
+   * Currency, unknown shortcodes, clock times
+   * and snake_case fail the same guards as
+   * render and stay literal; spoiler-hidden
+   * words were masked out of s before any label
+   * was read, so they never reach here. */
+  function panelLabelWords(label) {
+    var text = String(label || "");
+    var parked = [];
+    function park(words) {
+      parked.push(words);
+      return "\\uE00E" + (parked.length - 1) +
+        "\\uE00F";
+    }
+    text = text.replace(/\\uE009([^\\uE009])/g,
+      function (whole, ch) {
+        return "()[]".indexOf(ch) !== -1
+          ? whole : park(ch);
+      });
+    if (typeof richMathToken === "function") {
+      var mout = "", mi = 0;
+      while (mi < text.length) {
+        var rest = text.slice(mi), m = null,
+          tex = null;
+        var prev = mi > 0 ? text.charAt(mi - 1) : "";
+        if ((m = rest.match(
+              /^\\$\\$([^$]{1,1000}?)\\$\\$/)) ||
+            (m = rest.match(
+              /^(?:\\\\\\(|\\uE009\\()([\\s\\S]{1,1000}?)(?:\\\\\\)|\\uE009\\))/)) ||
+            (m = rest.match(
+              /^(?:\\\\\\[|\\uE009\\[)([\\s\\S]{1,1000}?)(?:\\\\\\]|\\uE009\\])/))) {
+          if (m[1].trim() &&
+              m[1].indexOf("\\n\\n") === -1) tex = m[1];
+        } else if (text.charAt(mi) === "$" &&
+            prev !== "\\uE009" &&
+            (mi === 0 || !/[A-Za-z0-9$]/.test(prev)) &&
+            (m = rest.match(
+              /^\\$([^$]{1,500}?)\\$(?![0-9])/)) &&
+            /[A-Za-z\\\\]/.test(m[1]) &&
+            m[1].indexOf("\\n\\n") === -1 &&
+            !/\\s/.test(m[1].charAt(0)) &&
+            !/\\s/.test(
+              m[1].charAt(m[1].length - 1))) {
+          tex = m[1];
+        }
+        if (tex !== null &&
+            !/[\\u0000\\uE000-\\uE00F]/.test(tex)) {
+          var visible = richMathToken(tex).text
+            .replace(/\\s+/g, " ").trim();
+          if (visible) {
+            mout += visible;
+            mi += m[0].length;
+            continue;
+          }
+        }
+        mout += text.charAt(mi);
+        mi++;
+      }
+      text = mout;
+    }
+    text = text.replace(/\\[\\^([^\\]\\s]{1,50})\\]/g,
+      function (whole, id, offset, wholeText) {
+        if (offset > 0 &&
+            wholeText.charAt(offset - 1) ===
+              "\\uE009") return whole;
+        return panelFootnoteIds[id.toLowerCase()]
+          ? "" : whole;
+      });
+    if (typeof richEmojiShortcodes === "function") {
+      text = richEmojiShortcodes(text);
+    }
+    text = text.replace(
+      /<code\\b[^<>]*>([\\s\\S]{0,1000}?)<\\/code\\s*>/gi,
+      function (whole, inner) { return park(inner); });
+    text = text.replace(/<br\\s*\\/?>/gi, " ");
+    for (var pass = 0; pass < 3; pass++) {
+      var before = text;
+      text = text.replace(
+        /<\\/?(?:strong|b|em|i|s|del|strike|mark|u|sub|sup|kbd|small|span|abbr)\\b[^<>]*>/gi,
+        "");
+      text = text.replace(/\\*\\*([^*]+)\\*\\*/g, "$1")
+        .replace(/___([^_]+)___/g, "$1")
+        .replace(/__([^_]+)__/g, "$1")
+        .replace(/(^|[^\\w])_([^_\\n]+?)_(?!\\w)/g,
+          "$1$2")
+        .replace(/~~([^~]+)~~/g, "$1")
+        .replace(
+          /==(?![=\\s])([^=\\n]*?[^\\s=])==(?!=)/g,
+          "$1")
+        .replace(
+          /\\^(?![\\s^])([^\\s^]{1,50}?)\\^(?!\\^)/g,
+          "$1")
+        .replace(
+          /~(?![~\\s])([^\\s~]{1,50}?)~(?![~])/g,
+          "$1")
+        .replace(/\\*([^*]+)\\*/g, "$1");
+      if (text === before) break;
+    }
+    text = text.replace(/\\uE00E([0-9]+)\\uE00F/g,
+      function (whole, idx) {
+        return parked[Number(idx)] || "";
+      });
+    if (typeof richUnmaskEscapes === "function") {
+      text = richUnmaskEscapes(text);
+    }
+    return text;
+  }
   function add(href, label) {
     if (typeof richDiscordForms === "function") {
       label = richDiscordForms(label || "");
     }
-    if (typeof richUnmaskEscapes === "function") {
-      label = richUnmaskEscapes(label || "");
-    }
+    label = panelLabelWords(label || "");
     var safe = safeRichHref(decodeRichEntities(href));
     if (!safe || seen[safe]) return;
     seen[safe] = true;
