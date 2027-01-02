@@ -6843,7 +6843,7 @@ function navSelectionPlan(selStart, selEnd, len) {
   return {start: start, end: end};
 }
 /* navfocus:end */
-var navFocusStash = {};
+var navFocusStash = Object.create(null);
 function navFocusTag(el, bar, action, id) {
   var key = navFocusKey(bar, action, id);
   if (key && el && el.setAttribute)
@@ -17628,7 +17628,7 @@ meta.textContent="Read aloud failed in this browser.";}}
 speakNext();};
 return b;}
 window.addEventListener("pagehide",stopReadAloud);
-var longMsgExpanded={};
+var longMsgExpanded=Object.create(null);
 function expandLongMsg(entry){
 var key=longMsgKey(entry);
 if(key)longMsgExpanded[key]=true;
@@ -19115,7 +19115,7 @@ settleDeleteFocus(e.id,hadFocus,"failed",db);
 meta.textContent=
 "Could not delete: "+err.message;});};
 row.appendChild(db);}
-var openEditBoxes={};
+var openEditBoxes=Object.create(null);
 var editBoxStash=[];
 function startEdit(e,row,restored){
 if(row.querySelector(".editbox"))return;
@@ -19207,7 +19207,7 @@ tagEntryFocus(row,e.id);}
 var entryFocusStash=null;
 function tagEntryFocus(container,entryId){
 if(!container||!container.querySelectorAll||!entryId)return;
-var anchorSeen={};
+var anchorSeen=Object.create(null);
 Array.prototype.forEach.call(
 container.querySelectorAll("button, a"),function(b){
 var action=entryFocusAction(b.className,b.textContent,
@@ -19253,7 +19253,7 @@ warned:state.warned,focus:document.activeElement===box,
 selStart:box.selectionStart,selEnd:box.selectionEnd});});
 if(!saved.length)return;
 var plan=editBoxPlan(saved,transcript);
-var byId={};
+var byId=Object.create(null);
 saved.forEach(function(s){byId[s.id]=s;});
 plan.keep.forEach(function(k){
 var s=byId[k.id];
@@ -19324,7 +19324,7 @@ markToggleInFlight=markToggleSettlePlan(
 markToggleInFlight,"pin",id);
 meta.textContent=
 "Could not "+(want?"pin":"unpin")+": "+err.message;});}
-var markFocusStash={};
+var markFocusStash=Object.create(null);
 function stashMarkFocus(panel,bar){
 markFocusStash[panel]=null;
 var a=document.activeElement;
@@ -20986,7 +20986,7 @@ function panelCacheLive(id,entries,floor){
     panelCacheLiveIds(entries,floor)[id]===true;}
 /* panelcache:end */
 
-var lightboxState={list:[],index:-1,urls:{},returnFocus:null,seq:0,zoom:1,zoomFit:0};
+var lightboxState={list:[],index:-1,urls:Object.create(null),returnFocus:null,seq:0,zoom:1,zoomFit:0};
 function ensureLightbox(){var box=document.getElementById("lightbox");
 if(box)return box;
 box=document.createElement("div");box.id="lightbox";box.hidden=true;
@@ -21152,7 +21152,7 @@ var back=lightboxState.returnFocus;lightboxState.returnFocus=null;
 if(back&&back.focus&&back.isConnected!==false)back.focus();
 else{var composer=document.getElementById("text");
 if(composer&&composer.focus)composer.focus();}}
-var inlinePlayerStash={};
+var inlinePlayerStash=Object.create(null);
 function stopInlinePlayer(saved){var node=saved&&saved.player;
 if(!node)return;
 try{node.pause();}catch(e){}
@@ -21161,7 +21161,7 @@ if(src&&src.indexOf("blob:")===0){
 try{URL.revokeObjectURL(src);}catch(e){}}
 if(node.removeAttribute)node.removeAttribute("src");
 try{node.load();}catch(e){}}
-function stashInlinePlayers(){inlinePlayerStash={};
+function stashInlinePlayers(){inlinePlayerStash=Object.create(null);
 if(!log||!log.querySelectorAll)return;
 var nodes=log.querySelectorAll(
 "audio[data-inline-player],video[data-inline-player]");
@@ -21188,7 +21188,7 @@ delete inlinePlayerStash[key];return saved;}
 function dropInlinePlayers(){
 Object.keys(inlinePlayerStash).forEach(function(key){
 stopInlinePlayer(inlinePlayerStash[key]);});
-inlinePlayerStash={};}
+inlinePlayerStash=Object.create(null);}
 function mediaNode(m,url,entry){var node;
 var frugal=devonMediaFrugality();
 var mediaLabel=mediaNodeLabel(m,entry,presenceSynced);
@@ -21228,7 +21228,7 @@ node.download=m.name||"download";}
 if(node._player)node._player.src=url;
 else if(node.tagName!=="BUTTON")node.src=url;
 if(node.tagName==="A")node.href=url;return node;}
-var mediaCache={};
+var mediaCache=Object.create(null);
 function fetchMedia(d,label,m,entry,status){
 var adoptedPlayer=adoptInlinePlayer(
 inlinePlayerKey(String(m.id),m.kind));
@@ -21396,7 +21396,7 @@ if(exportJsonBtn)exportJsonBtn.onclick=function(){
 downloadTranscriptExport("json");};
 
 var galleryOpen=false;var galleryKind="all";
-var galleryUrls={};
+var galleryUrls=Object.create(null);
 function jumpToGalleryItem(item){
 var e=null;transcript.forEach(function(x){
 if(item.entryId&&x.id===item.entryId)e=x;});
@@ -21967,7 +21967,7 @@ var quotedFilter=document.getElementById("quotedfilter");
 if(quotedFilter)quotedFilter.onchange=function(){
 renderQuotedPanel();};
 
-var voiceOpen=false;var voiceUrls={};var voiceSignature="";var voiceRows=[];
+var voiceOpen=false;var voiceUrls=Object.create(null);var voiceSignature="";var voiceRows=[];
 function jumpToVoiceRow(row){
 var entry=transcript[row.index];var ok=false;
 if(entry&&entry._node){
@@ -22087,7 +22087,7 @@ var voiceFilter=document.getElementById("voicefilter");
 if(voiceFilter)voiceFilter.onchange=function(){
 renderVoicePanel();};
 
-var documentsOpen=false;var documentsUrls={};
+var documentsOpen=false;var documentsUrls=Object.create(null);
 function jumpToDocumentRow(row){
 var entry=transcript[row.index];var ok=false;
 if(entry&&entry._node){
@@ -22179,7 +22179,7 @@ var documentsFilter=document.getElementById("documentsfilter");
 if(documentsFilter)documentsFilter.onchange=function(){
 renderDocumentsPanel();};
 
-var imagesOpen=false;var imagesUrls={};
+var imagesOpen=false;var imagesUrls=Object.create(null);
 function jumpToImageRow(row){
 var entry=transcript[row.index];var ok=false;
 if(entry&&entry._node){
@@ -22302,7 +22302,7 @@ var imagesFilter=document.getElementById("imagesfilter");
 if(imagesFilter)imagesFilter.onchange=function(){
 renderImagesPanel();};
 
-var videoOpen=false;var videoUrls={};var videoSignature="";var videoRows=[];
+var videoOpen=false;var videoUrls=Object.create(null);var videoSignature="";var videoRows=[];
 function jumpToVideoRow(row){
 var entry=transcript[row.index];var ok=false;
 if(entry&&entry._node){
@@ -23226,7 +23226,7 @@ if(isUndeliveredOwn(e)&&!e.client_id){
 e.client_id=mintClientId();changed=true;}});
 if(changed)saveTranscript();return transcript;};
 undeliveredSyncRender=function(){renderUndeliveredPanel();};
-undeliveredSyncDrop=function(ids){var dropIdx={};
+undeliveredSyncDrop=function(ids){var dropIdx=Object.create(null);
 transcript.forEach(function(e,i){
 if(isUndeliveredOwn(e)&&e.client_id&&
 ids.indexOf(e.client_id)>=0){
@@ -23238,7 +23238,7 @@ return !dropIdx[i];});
 saveTranscript();renderAll();
 meta.textContent="Undelivered message dismissed "+
 "or resent on your other device.";};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw,markSnap,syncSnap){favouritesNoteSync(favouritesRaw,syncSnap);recentsNoteSync(recentsRaw,syncSnap);emojiRecentsNoteSync(emojiRecentsRaw,syncSnap);preferencesNoteSync(preferencesRaw,syncSnap);notifyWantNoteSync(notifyRaw,syncSnap);readSeqNoteSync(readRaw,syncSnap);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw,syncSnap);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw,syncSnap);placeNoteSync(currentPlaceRaw,syncSnap);presenceNoteSync(presenceRaw,syncSnap);ownerTypingNoteSync(ownerTypingRaw,syncSnap);ownerRecordingNoteSync(ownerRecordingRaw,syncSnap);ownerDictatingNoteSync(ownerDictatingRaw,syncSnap);var known={},changed=false;
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw,markSnap,syncSnap){favouritesNoteSync(favouritesRaw,syncSnap);recentsNoteSync(recentsRaw,syncSnap);emojiRecentsNoteSync(emojiRecentsRaw,syncSnap);preferencesNoteSync(preferencesRaw,syncSnap);notifyWantNoteSync(notifyRaw,syncSnap);readSeqNoteSync(readRaw,syncSnap);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw,syncSnap);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw,syncSnap);placeNoteSync(currentPlaceRaw,syncSnap);presenceNoteSync(presenceRaw,syncSnap);ownerTypingNoteSync(ownerTypingRaw,syncSnap);ownerRecordingNoteSync(ownerRecordingRaw,syncSnap);ownerDictatingNoteSync(ownerDictatingRaw,syncSnap);var known=Object.create(null),changed=false;
 if(Array.isArray(pinList)&&markListSyncApplyPlan(markListMutations,markSnap,"pin").apply){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -23269,7 +23269,7 @@ if(changed){transcript.sort(function(a,b){
 return (a.seq||1e15)-(b.seq||1e15);});
 transcript=dedupeTranscriptEntries(transcript).slice(-100);saveTranscript();renderAll();}
 return changed;}
-function dropRefusedLegacy(legacy){var ids={};
+function dropRefusedLegacy(legacy){var ids=Object.create(null);
 legacy.forEach(function(e){ids[e.id]=true;});
 transcript=transcript.filter(function(e){return !ids[e.id];});
 saveTranscript();renderAll();}

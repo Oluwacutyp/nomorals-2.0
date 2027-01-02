@@ -6857,7 +6857,7 @@ function navSelectionPlan(selStart, selEnd, len) {
   return {start: start, end: end};
 }
 /* navfocus:end */
-var navFocusStash = {};
+var navFocusStash = Object.create(null);
 function navFocusTag(el, bar, action, id) {
   var key = navFocusKey(bar, action, id);
   if (key && el && el.setAttribute)
@@ -17728,7 +17728,7 @@ function appendRichBlocks(parent, text, prefix, codeClass,
     return btn;
   }
   window.addEventListener("pagehide", stopReadAloud);
-  var longMsgExpanded = {};
+  var longMsgExpanded = Object.create(null);
   function expandLongMsg(entry) {
     var key = longMsgKey(entry);
     if (key) longMsgExpanded[key] = true;
@@ -19403,7 +19403,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
     });
     bubble.appendChild(db);
   }
-  var openEditBoxes = {};
+  var openEditBoxes = Object.create(null);
   var editBoxStash = [];
   function startEdit(entry, bubble, restored) {
     if (bubble.querySelector(".chat-edit-box")) return;
@@ -19622,7 +19622,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
       });
     if (!saved.length) return;
     var plan = editBoxPlan(saved, chatTranscript);
-    var byId = {};
+    var byId = Object.create(null);
     saved.forEach(function (s) { byId[s.id] = s; });
     plan.keep.forEach(function (k) {
       var s = byId[k.id];
@@ -19730,7 +19730,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
         ": " + err.message, "err");
     });
   }
-  var markFocusStash = {};
+  var markFocusStash = Object.create(null);
   function stashMarkFocus(panel, bar) {
     markFocusStash[panel] = null;
     var a = document.activeElement;
@@ -20004,7 +20004,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
     renderUndeliveredPanel();
   };
   undeliveredSyncDrop = function (ids) {
-    var dropIdx = {};
+    var dropIdx = Object.create(null);
     chatTranscript.forEach(function (e, i) {
       if (isUndeliveredOwn(e) && e.client_id &&
           ids.indexOf(e.client_id) >= 0) {
@@ -21604,7 +21604,7 @@ function panelCacheLive(id,entries,floor){
    * cleared. Active players are stashed before the log
    * clears, reattached as the same node on render, and any
    * unadopted player is stopped and dropped. */
-  var inlinePlayerStash = {};
+  var inlinePlayerStash = Object.create(null);
   function stopInlinePlayer(saved) {
     var node = saved && saved.node;
     if (!node) return;
@@ -21618,7 +21618,7 @@ function panelCacheLive(id,entries,floor){
     try { node.load(); } catch (e) { /* no source now */ }
   }
   function stashInlinePlayers() {
-    inlinePlayerStash = {};
+    inlinePlayerStash = Object.create(null);
     var log = $("chat-log");
     if (!log || !log.querySelectorAll) return;
     var nodes = log.querySelectorAll(
@@ -21659,9 +21659,9 @@ function panelCacheLive(id,entries,floor){
     Object.keys(inlinePlayerStash).forEach(function (key) {
       stopInlinePlayer(inlinePlayerStash[key]);
     });
-    inlinePlayerStash = {};
+    inlinePlayerStash = Object.create(null);
   }
-  var lightboxState = { list: [], index: -1, urls: {},
+  var lightboxState = { list: [], index: -1, urls: Object.create(null),
     returnFocus: null, seq: 0, zoom: 1, zoomFit: 0 };
   function lightboxEl() { return $("chat-lightbox"); }
   function ensureLightbox() {
@@ -22284,7 +22284,7 @@ function panelCacheLive(id,entries,floor){
     return changed;
   }
   function dropRefusedLegacy(legacy) {
-    var ids = {};
+    var ids = Object.create(null);
     legacy.forEach(function (e) { ids[e.id] = true; });
     chatTranscript = chatTranscript.filter(function (e) {
       return !ids[e.id];
