@@ -2663,6 +2663,26 @@ function editFocusPlan(focused, outcome) {
   return "";
 }
 /* editfocus:end */
+/* imekey:start — pure IME composition-key
+ * logic, node-tested by extraction, identical
+ * in both UIs. The composer and search keydown
+ * handlers acted on every Enter, Tab, arrow and
+ * Escape with no IME check, so for a user
+ * composing Japanese, Chinese or Korean text
+ * the Enter confirming a candidate sent the
+ * half-composed message (or completed a slash
+ * command), arrows moved the slash list instead
+ * of the candidate window, and Escape dismissed
+ * suggestions or cleared search instead of
+ * cancelling the composition. A real
+ * composition key -- isComposing, or the legacy
+ * 229 keyCode some IMEs report -- belongs to
+ * the IME and handlers stand down; ordinary
+ * keys and junk never guard. */
+function imeComposing(isComposing, keyCode) {
+  return isComposing === true || keyCode === 229;
+}
+/* imekey:end */
 /* charcap:start — pure character-cap counter
  * logic, node-tested by extraction, identical
  * in both UIs. Neither UI showed how close the
@@ -24400,6 +24420,7 @@ function viewFocusPlan(savedKey, view, keys) {
       applyTranscriptSearch(true);
     });
     chatSearch.addEventListener("keydown", function (ev) {
+      if (imeComposing(ev.isComposing, ev.keyCode)) return;
       if (ev.key === "Enter") {
         ev.preventDefault();
         jumpTranscriptSearch(ev.shiftKey ? -1 : 1);
@@ -24681,6 +24702,7 @@ function viewFocusPlan(savedKey, view, keys) {
     slashUpdate();
   });
   $("chat-input").addEventListener("keydown", function (ev) {
+    if (imeComposing(ev.isComposing, ev.keyCode)) return;
     var action = slashKeyAction(ev.key, slashState.open,
       slashState.items.length);
     if (action === "dismiss") {
@@ -24794,6 +24816,7 @@ function viewFocusPlan(savedKey, view, keys) {
   });
   $("chat-emoji-search").addEventListener("input", emojiRender);
   $("chat-emoji").addEventListener("keydown", function (ev) {
+    if (imeComposing(ev.isComposing, ev.keyCode)) return;
     if (ev.key === "Escape") {
       ev.preventDefault();
       emojiSetOpen(false, true);
