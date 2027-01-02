@@ -3054,13 +3054,13 @@ function clearConfirmCount(n) {
   return Math.floor(n);
 }
 function clearUnsavedEditCount(boxes, entries) {
-  var byId = {};
+  var byId = Object.create(null);
   (Array.isArray(entries) ? entries : [])
     .forEach(function (e) {
       if (e && typeof e.id === "string" && !byId[e.id])
         byId[e.id] = e;
     });
-  var n = 0, seen = {};
+  var n = 0, seen = Object.create(null);
   (Array.isArray(boxes) ? boxes : [])
     .forEach(function (b) {
       if (!b || typeof b.id !== "string" ||
@@ -18479,7 +18479,7 @@ function searchCurrentPlan(oldMatches,oldPos,newMatches){
   if(pos<0)return -1;
   var prev=Array.isArray(oldMatches)?oldMatches:[];
   if(pos>=prev.length)return Math.min(pos,next.length-1);
-  var byId={},i,id;
+  var byId=Object.create(null),i,id;
   for(i=0;i<next.length;i++){
     id=next[i]&&typeof next[i].id==="string"?
       next[i].id:null;
@@ -21283,7 +21283,7 @@ function mediaNodeLabel(m,entry,presenceRaw){
 
 /* lightbox:start — pure logic, identical in both UIs */
 function lightboxImages(entries,presenceRaw){
-  var out=[];var seen={};
+  var out=[];var seen=Object.create(null);
   (Array.isArray(entries)?entries:[]).forEach(function(e){
     if(!e||e.deleted===true)return;
     var role=e.role==="user"?"you":e.role;
@@ -21344,7 +21344,7 @@ function lightboxDownloadName(m){
   return name||"image";}
 function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
   var items=Array.isArray(list)?list:[];
-  var ids={};var idx=-1;
+  var ids=Object.create(null);var idx=-1;
   items.forEach(function(m,i){
     if(!m||!m.id)return;ids[String(m.id)]=true;
     if(String(m.id)===String(curId))idx=i;});
@@ -21383,7 +21383,7 @@ function inlinePlayerKey(id,kind){
       !/^[A-Za-z0-9_-]{1,128}$/.test(id))return "";
   return kind+":"+id;}
 function inlinePlayerAdoptPlan(savedKeys,entries){
-  var live={};
+  var live=Object.create(null);
   (Array.isArray(entries)?entries:[]).forEach(function(e){
     if(!e||e.deleted===true)return;
     var list=Array.isArray(e.attachments)&&e.attachments.length?
@@ -21393,7 +21393,7 @@ function inlinePlayerAdoptPlan(savedKeys,entries){
       var key=inlinePlayerKey(
         typeof m.id==="string"?m.id:"",m.kind);
       if(key)live[key]=true;});});
-  var keep=[],drop=[],seen={};
+  var keep=[],drop=[],seen=Object.create(null);
   (Array.isArray(savedKeys)?savedKeys:[]).forEach(
     function(key){
       if(typeof key!=="string"||seen[key])return;
@@ -21404,12 +21404,12 @@ function inlinePlayerAdoptPlan(savedKeys,entries){
 
 /* editbox:start — pure logic, identical in both UIs */
 function editBoxPlan(saved,entries){
-  var byId={};
+  var byId=Object.create(null);
   (Array.isArray(entries)?entries:[]).forEach(function(e){
     if(e&&typeof e.id==="string"&&
         /^[A-Za-z0-9_-]{1,128}$/.test(e.id)&&!byId[e.id])
       byId[e.id]=e;});
-  var keep=[],drop=[],seen={};
+  var keep=[],drop=[],seen=Object.create(null);
   (Array.isArray(saved)?saved:[]).forEach(function(s){
     if(!s||typeof s.id!=="string"||
         !/^[A-Za-z0-9_-]{1,128}$/.test(s.id)||
@@ -21523,7 +21523,7 @@ function editDropNote(reason, restored) {
 function panelCacheLiveIds(entries,floor){
   var fl=(typeof floor==="number"&&floor>0&&isFinite(floor)&&
     floor<=9007199254740991)?Math.floor(floor):0;
-  var live={};
+  var live=Object.create(null);
   (Array.isArray(entries)?entries:[]).forEach(function(e){
     if(!e||typeof e!=="object"||e.deleted===true||
        e.undelivered===true||e.queued===true)return;
@@ -21532,7 +21532,7 @@ function panelCacheLiveIds(entries,floor){
     var seq=(typeof e.seq==="number"&&e.seq>0&&isFinite(e.seq)&&
       e.seq<=9007199254740991)?Math.floor(e.seq):0;
     if(seq&&fl&&seq<=fl)return;
-    var found=[],seenIds={};
+    var found=[],seenIds=Object.create(null);
     /* Clean before cap: junk, bad-id or duplicate
      * rows must never evict the honest id and get
      * its cached panel pruned. */
@@ -21550,7 +21550,7 @@ function panelCacheLiveIds(entries,floor){
   return live;}
 function panelCachePlan(cachedIds,entries,floor){
   var live=panelCacheLiveIds(entries,floor);
-  var keep=[],prune=[],seen={};
+  var keep=[],prune=[],seen=Object.create(null);
   (Array.isArray(cachedIds)?cachedIds:[]).forEach(function(id){
     var key=typeof id==="string"?id:"junk:"+String(id);
     if(seen[key])return;seen[key]=true;
