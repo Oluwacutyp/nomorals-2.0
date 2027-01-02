@@ -25102,13 +25102,12 @@ class WebAdapter(ChatAdapter):
             except OSError:
                 pass
             return
-        seen_ids: set[str] = set()
+        index_by_id: dict[str, int] = {}
         entries: list[dict[str, Any]] = []
         for raw_entry in parsed["entries"]:
             entry = _clean_transcript_entry(
                 raw_entry, allow_deleted=True)
-            if entry is None or not entry.get("id") \
-                    or entry["id"] in seen_ids:
+            if entry is None or not entry.get("id"):
                 continue
             entry_seq = _clean_persisted_seq(
                 raw_entry.get("seq"))
@@ -25117,8 +25116,17 @@ class WebAdapter(ChatAdapter):
             entry["seq"] = entry_seq
             entry["ts"] = _clean_persisted_ts(
                 raw_entry.get("ts"))
-            seen_ids.add(entry["id"])
-            entries.append(entry)
+            existing = index_by_id.get(entry["id"])
+            if existing is None:
+                index_by_id[entry["id"]] = len(entries)
+                entries.append(entry)
+            elif entry_seq > int(
+                    entries[existing].get("seq") or 0):
+                # A duplicated id in the store is a squat
+                # plus the real entry recorded later under
+                # the same id; the higher-seq copy is the
+                # real one, never the earlier forged words.
+                entries[existing] = entry
         entries.sort(key=lambda e: int(e["seq"]))
         self._transcript = entries
         updates: list[dict[str, Any]] = []
@@ -26610,8 +26618,21 @@ class WebAdapter(ChatAdapter):
                 return None
             self._transcript_seq += 1
             full_text = str(text)
+            candidate = entry_id or \
+                f"t-{self._transcript_seq}"
+            known_ids = {e["id"] for e in self._transcript}
+            while candidate in known_ids:
+                # A squatted id (future server id or pending
+                # reminder id preplanted by import/load)
+                # must never make two entries share one id:
+                # quote/edit resolve the first copy, pin
+                # snapshots the last, and load dedupe would
+                # drop the real entry. Mint a unique id.
+                candidate = (
+                    f"{candidate[:110]}-"
+                    f"{secrets.token_hex(4)}")
             entry: dict[str, Any] = {
-                "id": entry_id or f"t-{self._transcript_seq}",
+                "id": candidate,
                 "seq": self._transcript_seq,
                 "role": role,
                 "text": full_text[:_TRANSCRIPT_MAX_TEXT],
@@ -28426,6 +28447,23 @@ class WebAdapter(ChatAdapter):
                     continue
                 if entry["id"] in known:
                     duplicates += 1
+                    continue
+                future = re.fullmatch(
+                    r"t-(\d+)", entry["id"])
+                if entry["id"] in {
+                        r.get("reminder_id")
+                        for r in self._reminders} or (
+                        future is not None
+                        and str(int(future.group(1)))
+                        == future.group(1)
+                        and int(future.group(1))
+                        > self._transcript_seq + 1):
+                    # Reserved server namespace: a future
+                    # t-<seq> (past the seq this import
+                    # itself assigns) or a pending reminder
+                    # id will be generated later; importing
+                    # it now squats the real entry's id.
+                    skipped += 1
                     continue
                 if "quote" in entry:
                     # Imported quotes are client claims until the
