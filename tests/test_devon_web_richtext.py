@@ -92,7 +92,8 @@ console.log(JSON.stringify(out));
         self.assertEqual(results[0], results[1])
         r = results[0]
         self.assertEqual(r["blocks"], [
-            {"type": "heading", "level": 1, "text": "Title"},
+            {"type": "heading", "level": 1, "text": "Title",
+             "anchor": "title"},
             {"type": "paragraph",
              "text": "Hello **bold** and *em*."},
             {"type": "list", "ordered": False, "start": 1,
@@ -107,8 +108,10 @@ console.log(JSON.stringify(out));
             {"type": "paragraph", "text": "plain tail"},
         ])
         self.assertEqual(r["headingLevels"], [
-            {"type": "heading", "level": 2, "text": "Two"},
-            {"type": "heading", "level": 6, "text": "Six"},
+            {"type": "heading", "level": 2, "text": "Two",
+             "anchor": "two"},
+            {"type": "heading", "level": 6, "text": "Six",
+             "anchor": "six"},
             {"type": "paragraph", "text": "#nospace"},
         ])
         self.assertEqual(r["paraBreak"], [

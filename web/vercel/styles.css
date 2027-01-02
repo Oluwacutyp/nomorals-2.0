@@ -715,6 +715,10 @@ h6.chat-rich-heading { font-size: 1.02em; }
 .chat-rich-task-done { opacity: 0.65; }
 .chat-rich-link { color: var(--accent, #6ea8fe);
   text-decoration: underline; word-break: break-all; }
+.chat-rich-anchor { background: none; border: none;
+  padding: 0; font: inherit; cursor: pointer;
+  color: var(--accent, #6ea8fe);
+  text-decoration: underline; text-align: inherit; }
 .chat-rich-mark { background: rgba(255, 213, 79, .35);
   color: inherit; padding: 0 .1em; border-radius: .15em; }
 .chat-rich-kbd { border: 1px solid currentColor;

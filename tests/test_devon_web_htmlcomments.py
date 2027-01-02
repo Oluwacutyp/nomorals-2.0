@@ -140,7 +140,8 @@ console.log(JSON.stringify(out));
         self.assertEqual(o["block"]["panel"], [])
         self.assertEqual(o["heading"]["blocks"][0],
                          {"type": "heading", "level": 1,
-                          "text": "Title"})
+                          "text": "Title",
+                          "anchor": "title"})
         self.assertEqual(len(o["list"]["blocks"]), 1)
         self.assertEqual(
             [i["text"] for i in

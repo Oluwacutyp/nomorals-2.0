@@ -550,6 +550,7 @@ h4.richheading,h5.richheading,h6.richheading{font-size:1.02em}
 .richli-2{margin-left:2.4em}
 .richli-3{margin-left:3.6em}
 .richlink{color:var(--accent);text-decoration:underline;word-break:break-all}
+.richanchor{background:none;border:none;padding:0;font:inherit;cursor:pointer;color:var(--accent);text-decoration:underline;text-align:inherit}
 .richmark{background:rgba(255,213,79,.35);color:inherit;padding:0 .1em;border-radius:.15em}
 .richkbd{border:1px solid currentColor;border-bottom-width:2px;border-radius:.3em;padding:0 .3em;font-family:inherit;font-size:.9em}
 .richspoiler{font:inherit;color:inherit;background:rgba(127,127,127,.35);border:none;border-radius:.3em;padding:0 .45em;cursor:pointer}
@@ -2370,7 +2371,7 @@ function readAloudSpeechText(raw) {
     text = decodeRichEntities(text);
   }
   var lines = text.split(String.fromCharCode(10)).map(
-    function (line) {
+    function (line, lineIdx, allLines) {
       var s = line.trim();
       if (/^(-\s*){3,}$|^(\*\s*){3,}$|^(_\s*){3,}$/.test(s)) return "";
       if (/^=+$|^-+$/.test(s)) return "";
@@ -2386,7 +2387,16 @@ function readAloudSpeechText(raw) {
         return alert[2].trim()
           ? title + ". " + alert[2].trim() : title;
       }
+      var wasHead = /^#{1,6}\s+/.test(s) ||
+        (/^\s{0,3}(=+|-+)\s*$/.test(
+          allLines[lineIdx + 1] || "") &&
+          !!s && !/^[-*+]\s/.test(s));
       s = s.replace(/^#{1,6}\s+/, "");
+      if (wasHead) {
+        s = s.replace(
+          /\s+\{(?:[#.][^{}]*|[^{}]*\s[#.][^{}]*)\}\s*$/,
+          "");
+      }
       s = s.replace(/^[-*+]\s+\[[ xX]\]\s+/, "");
       s = s.replace(/^[-*+]\s+/, "");
       s = s.replace(/^\d+[.)]\s+/, "");
@@ -17163,6 +17173,11 @@ function codeItemLabel(item) {
  * whole-word occurrence becomes an <abbr> with
  * the expansion as its title; unused definitions
  * stay literal and code/destinations never expand.
+ * Headings carry anchors (an explicit {#id}
+ * attribute strips, otherwise a GitHub-style
+ * slug) and an in-message [jump](#install)
+ * link scrolls to that heading in the same
+ * message, never touching the router hash.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 /* HTML entities a model emits when it copies from a web
@@ -17263,6 +17278,68 @@ function safeRichHref(raw) {
   if (s.indexOf("..") !== -1 &&
       s.split("/")[2].indexOf("..") !== -1) return "";
   return s;
+}
+/* In-message heading anchors: a contents list
+ * ([Install](#install)) jumps to the heading in the
+ * same message. The target is a bare fragment only --
+ * no scheme, no quotes, no angle brackets -- and the
+ * DOM layer namespaces it per message, so the app
+ * router's own hash is never touched. */
+function richAnchorTarget(raw) {
+  var s = String(raw === undefined || raw === null
+    ? "" : raw).trim();
+  var m = s.match(/^#([^\\s#<>"'\\\\]{1,200})$/);
+  if (!m) return "";
+  var target = m[1];
+  try {
+    target = decodeURIComponent(target);
+  } catch (e) {}
+  if (!target || /[\\s#<>"'\\\\]/.test(target)) return "";
+  return target;
+}
+/* GitHub-style heading slug: markup words only,
+ * lowercased, punctuation dropped, each space a
+ * hyphen ("Usage & Tips" -> "usage--tips"). */
+function richHeadingSlug(text) {
+  var s = decodeRichEntities(String(
+    text === undefined || text === null ? "" : text));
+  s = s.replace(/!?\\[([^\\]]*)\\]\\([^()]*\\)/g, "$1")
+    .replace(/<[^<>]*>/g, "")
+    .replace(/[`*_~]/g, "")
+    .trim().toLowerCase()
+    .replace(/[^\\p{L}\\p{N} _-]/gu, "")
+    .replace(/ /g, "-");
+  return richHtmlCap(s);
+}
+/* A trailing Pandoc attribute block ({#install},
+ * {.big #main}) is metadata, not heading words: it
+ * strips, the id (or the slug) is the anchor. A brace
+ * group that is not attributes stays literal. */
+function richHeadingParts(text) {
+  var s = String(text === undefined || text === null
+    ? "" : text).trim();
+  var m = s.match(/^(.*?)[ \\t]+\\{([^{}]+)\\}[ \\t]*$/);
+  if (m && m[1].trim()) {
+    var toks = m[2].trim().split(/\\s+/), id = "",
+      ok = toks.length > 0, marked = false;
+    for (var i = 0; i < toks.length; i++) {
+      var t = toks[i];
+      if (/^#[^\\s#<>"'\\\\{}]{1,200}$/.test(t)) {
+        if (!id) id = t.slice(1);
+        marked = true;
+      } else if (/^\\.[A-Za-z0-9_-]+$/.test(t)) {
+        marked = true;
+      } else if (!/^[A-Za-z][A-Za-z0-9_-]*=(?:"[^"]*"|'[^']*'|[^\\s{}]+)$/.test(t)) {
+        ok = false; break;
+      }
+    }
+    if (ok && marked) {
+      var clean = m[1].trim();
+      return { text: clean,
+        anchor: id || richHeadingSlug(clean) };
+    }
+  }
+  return { text: s, anchor: richHeadingSlug(s) };
 }
 /* TeX maths, readable without a maths library: Greek and
  * operator symbols, \\frac/\\sqrt, super/subscripts and \\text
@@ -18412,11 +18489,17 @@ function richInlineTokens(text, allowLinks) {
     if (linkLab && linkDest) {
       var href = safeRichHref(
         decodeRichEntities(linkDest.href));
-      if (href) {
+      var anchor = href ? "" : richAnchorTarget(
+        decodeRichEntities(linkDest.href));
+      if (href || anchor) {
         flush();
-        var linkTok = { type: "link", href: href,
-          children: richInlineTokens(
-            linkLab.label, false) };
+        var linkTok = anchor
+          ? { type: "anchor", target: anchor,
+              children: richInlineTokens(
+                linkLab.label, false) }
+          : { type: "link", href: href,
+              children: richInlineTokens(
+                linkLab.label, false) };
         var linkTitle =(function(s){var c=s.slice(0,200);return (/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(200))||(/[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]$/u.test(c)&&/^\\p{L}/u.test(s.slice(200)))||(/[\\u1100-\\u115F\\uA960-\\uA97C]$/.test(c)&&/^[\\u1100-\\u115F\\uA960-\\uA97C\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF\\uAC00-\\uD7A3]/.test(s.slice(200)))||(/[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\uAC00-\\uD7A3]$/.test(c)&&/^[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(200)))||(/[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]$/.test(c)&&/^[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(200)))||/[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}\\u200C\\u200D]$/u.test(c)||(/\\r$/.test(c)&&/^\\n/.test(s.charAt(c.length))))?c.replace(/(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]*(?:\\p{L}(?:\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]\\p{L})+\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]?|\\p{L}\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]|[\\u1100-\\u115F\\uA960-\\uA97C]+[\\u1160-\\u11A7\\uD7B0-\\uD7C6]*[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u1160-\\u11A7\\uD7B0-\\uD7C6]+[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]+|[\\uAC00-\\uD7A3][\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|(?:[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*(?:\\u200D[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*)*))(?:[\\u200C\\u200D])?|[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+|[\\u200C\\r]+)$/u,function(m){return m.length>1&&/\\u200C+$/.test(m)&&!/^[\\u200C\\r]+$/.test(m)&&!/^[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+\\u200C+$/u.test(m)&&!/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\\u200C+$/,""):""}):c})(decodeRichEntities(
           linkDest.title)
           .trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2");
@@ -18454,6 +18537,8 @@ function richInlineTokens(text, allowLinks) {
       var htmlHref = safeRichHref(htmlAttrs.href || "");
       var htmlMail = /^mailto:([A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*\\.[A-Za-z]{2,})$/i
         .exec(String(htmlAttrs.href || "").trim());
+      var htmlAnchor = richAnchorTarget(
+        htmlAttrs.href || "");
       var htmlTitle = richHtmlCap(htmlAttrs.title);
       var wrappedImg = m[2].trim().match(
         /^<img\\b([^<>]*)>$/i);
@@ -18483,13 +18568,21 @@ function richInlineTokens(text, allowLinks) {
             text: wrapAlt ? "Image: " + wrapAlt
               : "Image" });
         }
-      } else if (allowLinks && (htmlHref || htmlMail)) {
-        var htmlTok = { type: "link",
-          href: htmlHref || ("mailto:" + htmlMail[1]),
-          children: m[2].trim()
-            ? richInlineTokens(m[2], false)
-            : [{ type: "text",
-                text: htmlHref || htmlMail[1] }] };
+      } else if (allowLinks &&
+          (htmlHref || htmlMail || htmlAnchor)) {
+        var htmlTok = htmlAnchor && !htmlHref &&
+            !htmlMail
+          ? { type: "anchor", target: htmlAnchor,
+              children: m[2].trim()
+                ? richInlineTokens(m[2], false)
+                : [{ type: "text",
+                    text: "#" + htmlAnchor }] }
+          : { type: "link",
+              href: htmlHref || ("mailto:" + htmlMail[1]),
+              children: m[2].trim()
+                ? richInlineTokens(m[2], false)
+                : [{ type: "text",
+                    text: htmlHref || htmlMail[1] }] };
         if (htmlTitle) htmlTok.title = htmlTitle;
         out.push(htmlTok);
       } else {
@@ -18810,6 +18903,10 @@ function resolveRichRefs(text) {
       : null;
     if (!m || defLab.label.charAt(0) === "^") continue;
     var href = safeRichHref(m[1] || m[2]);
+    if (!href) {
+      var refAnchor = richAnchorTarget(m[1] || m[2]);
+      if (refAnchor) href = "#" + refAnchor;
+    }
     if (!href) continue;
     var key = norm(defLab.label);
     if (!key || defs[key]) continue;
@@ -18897,7 +18994,8 @@ function resolveRichRefs(text) {
         if (idLab && (bang || lab.label)) {
           var fkey = norm(idLab.label || lab.label);
           var fdef = defs[fkey];
-          if (fdef) {
+          if (fdef && !(bang &&
+              fdef.href.charAt(0) === "#")) {
             used[fkey] = true;
             resolved += inline(lab.label, fdef, bang);
             ri = after + idLab.length; continue;
@@ -18909,7 +19007,8 @@ function resolveRichRefs(text) {
             (bang || !/^[xX ]$/.test(lab.label))) {
           var skey = norm(lab.label);
           var sdef = defs[skey];
-          if (sdef) {
+          if (sdef && !(bang &&
+              sdef.href.charAt(0) === "#")) {
             used[skey] = true;
             resolved += inline(lab.label, sdef, bang);
             ri = after; continue;
@@ -19397,16 +19496,27 @@ function richBlockHtml(text) {
     function (whole, inner) {
       return richHtmlTable(inner);
     });
-  var lists = [];
+  var lists = [], headingIds = [];
   s = s.replace(/<\\/?([a-z][a-z0-9]*)\\b([^<>]*)>/gi,
     function (whole, rawTag, attrs) {
       var tag = rawTag.toLowerCase();
       var closing = whole.charAt(1) === "/";
-      if (/^h[1-6]$/.test(tag))
-        return closing ? "\\n\\n"
-          : "\\n\\n" +
-            "######".slice(0, Number(tag.charAt(1))) +
-            " ";
+      if (/^h[1-6]$/.test(tag)) {
+        if (closing) {
+          var hid = headingIds.pop() || "";
+          return (hid ? " {#" + hid + "}" : "") +
+            "\\n\\n";
+        }
+        var idm = attrs.match(
+          /\\bid\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>`]+))/i);
+        var rawId = idm
+          ? (idm[1] || idm[2] || idm[3] || "") : "";
+        headingIds.push(
+          richAnchorTarget("#" + rawId));
+        return "\\n\\n" +
+          "######".slice(0, Number(tag.charAt(1))) +
+          " ";
+      }
       if (tag === "hr") return "\\n\\n---\\n\\n";
       if (tag === "ul" || tag === "ol") {
         if (closing) {
@@ -19518,8 +19628,10 @@ function parseRichBlocks(text, keepMarkers) {
       }
     }
     if ((m = line.match(/^\\s{0,3}(#{1,6})\\s+(.+?)\\s*#*\\s*$/))) {
+      var headParts = richHeadingParts(m[2]);
       out.push({ type: "heading", level: m[1].length,
-        text: m[2] });
+        text: headParts.text,
+        anchor: headParts.anchor });
       i++; continue;
     }
     if (/^\\s{0,3}([-*_])(\\s*\\1){2,}\\s*$/.test(line)) {
@@ -19629,8 +19741,11 @@ function parseRichBlocks(text, keepMarkers) {
       para.push(lines[i]); i++;
     }
     if (setext) {
+      var setextParts = richHeadingParts(
+        para.join("\\n").trim());
       out.push({ type: "heading", level: setext,
-        text: para.join("\\n").trim() });
+        text: setextParts.text,
+        anchor: setextParts.anchor });
     } else {
       out.push({ type: "paragraph",
         text: para.join("\\n") });
@@ -19758,6 +19873,33 @@ function appendRichInline(parent, tokens, prefix, codeClass,
       appendRichInline(a, t.children, prefix, codeClass,
         fnCtx);
       parent.appendChild(a);
+    } else if (t.type === "anchor") {
+      var jump = document.createElement("button");
+      jump.type = "button";
+      jump.className = prefix + "anchor";
+      if (t.title) jump.title = t.title;
+      jump.setAttribute("aria-label",
+        "Jump to section " + t.target);
+      appendRichInline(jump, t.children, prefix,
+        codeClass, fnCtx);
+      if (fnCtx) {
+        jump.addEventListener("click", function () {
+          var dest = document.getElementById(
+            fnCtx.id + "-h-" + t.target);
+          if (!dest) return;
+          var up = dest.parentNode;
+          while (up) {
+            if (String(up.tagName || up.tag || "")
+                .toLowerCase() === "details") {
+              up.open = true;
+            }
+            up = up.parentNode;
+          }
+          dest.scrollIntoView({ block: "center" });
+          dest.focus({ preventScroll: true });
+        });
+      }
+      parent.appendChild(jump);
     } else if (t.type === "spoiler") {
       var reveal = document.createElement("button");
       reveal.type = "button";
@@ -19898,7 +20040,7 @@ function appendRichBlocks(parent, text, prefix, codeClass,
     fnCtx, keepMarkers) {
   if (!fnCtx) {
     fnCtx = { id: "richfn" +
-        Math.random().toString(36).slice(2, 10), seen: {} };
+        Math.random().toString(36).slice(2, 10), seen: {}, anchors: {} };
   }
   /* A fence that reached rich rendering -- inside a
    * details fold, a quote, an alert or a definition --
@@ -20110,6 +20252,14 @@ function appendRichBlocks(parent, text, prefix, codeClass,
         : b.type === "quote" ? "blockquote" : "p";
       var node = document.createElement(tag);
       node.className = prefix + b.type;
+      if (b.type === "heading" && b.anchor && fnCtx) {
+        if (!fnCtx.anchors) fnCtx.anchors = {};
+        var seenHead = fnCtx.anchors[b.anchor] || 0;
+        fnCtx.anchors[b.anchor] = seenHead + 1;
+        node.id = fnCtx.id + "-h-" + b.anchor +
+          (seenHead ? "-" + (seenHead + 1) : "");
+        node.tabIndex = -1;
+      }
       applyTextDir(node, b.text);
       if (b.type === "quote") {
         appendRichBlocks(node, b.text, prefix, codeClass,
