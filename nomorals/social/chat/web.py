@@ -24138,9 +24138,7 @@ def _clean_synced_outbox(
     if isinstance(raw, list):
         for entry in raw:
             item = _clean_synced_outbox_item(entry)
-            if item and item["client_id"] not in seen \
-                    and len(out) < \
-                    _OUTBOX_SYNC_MAX_ITEMS:
+            if item and item["client_id"] not in seen:
                 seen.add(item["client_id"])
                 out.append(item)
     return out
@@ -24154,8 +24152,7 @@ def _clean_outbox_cancelled(raw: Any) -> list[str]:
         for entry in raw:
             if isinstance(entry, str) and \
                     _ENTRY_ID_RE.match(entry) and \
-                    entry not in seen and \
-                    len(out) < _OUTBOX_CANCELLED_MAX:
+                    entry not in seen:
                 seen.add(entry)
                 out.append(entry)
     return out
@@ -24232,9 +24229,7 @@ def _clean_synced_undelivered(
     if isinstance(raw, list):
         for entry in raw:
             item = _clean_synced_undelivered_item(entry)
-            if item and item["client_id"] not in seen \
-                    and len(out) < \
-                    _UNDELIVERED_SYNC_MAX_ITEMS:
+            if item and item["client_id"] not in seen:
                 seen.add(item["client_id"])
                 out.append(item)
     return out
@@ -27125,9 +27120,59 @@ class WebAdapter(ChatAdapter):
                     self._heal_mark_identity_locked()
                 retained_healed = \
                     self._heal_retained_quote_identity_locked()
+                # Caps apply AFTER the identity heals:
+                # truncating first let a cap full of
+                # squat rows push the honest row past
+                # the cut, and the heal then dropped
+                # the squats into an empty list (real
+                # pin/delivered proof/tombstone lost).
+                # The store file is bounded, so the
+                # unhealed lists are too.
+                capped = (
+                    len(self._pins) > (_MAX_PINS or 20)
+                    or len(self._saved) >
+                    (_MAX_SAVED or 200)
+                    or len(self._favourites) >
+                    (_MAX_FAVOURITES or 12)
+                    or len(self._recents) >
+                    (_MAX_RECENTS or 8)
+                    or len(self._reactions) >
+                    (_MAX_REACTIONS or 500)
+                    or len(self._delivered) >
+                    (_MAX_DEDUPE_IDS or 500)
+                    or len(self._outbox_items) >
+                    _OUTBOX_SYNC_MAX_ITEMS
+                    or len(self._undelivered_items) >
+                    _UNDELIVERED_SYNC_MAX_ITEMS
+                    or len(self._outbox_cancelled) >
+                    _OUTBOX_CANCELLED_MAX
+                    or len(self._undelivered_resolved) >
+                    _OUTBOX_CANCELLED_MAX)
+                self._pins = self._pins[:_MAX_PINS or 20]
+                self._saved = self._saved[
+                    -(_MAX_SAVED or 200):]
+                self._favourites = self._favourites[
+                    :_MAX_FAVOURITES or 12]
+                self._recents = self._recents[
+                    :_MAX_RECENTS or 8]
+                self._reactions = self._reactions[
+                    :_MAX_REACTIONS or 500]
+                self._delivered = self._delivered[
+                    -(_MAX_DEDUPE_IDS or 500):]
+                self._outbox_items = self._outbox_items[
+                    :_OUTBOX_SYNC_MAX_ITEMS]
+                self._undelivered_items = \
+                    self._undelivered_items[
+                        :_UNDELIVERED_SYNC_MAX_ITEMS]
+                self._outbox_cancelled = \
+                    self._outbox_cancelled[
+                        :_OUTBOX_CANCELLED_MAX]
+                self._undelivered_resolved = \
+                    self._undelivered_resolved[
+                        :_OUTBOX_CANCELLED_MAX]
                 if preview_healed or place_healed or \
                         quote_healed or mark_healed or \
-                        retained_healed:
+                        retained_healed or capped:
                     self._persist_transcript_locked()
         if self.media_dir:
             with self._lock:
@@ -27771,7 +27816,7 @@ class WebAdapter(ChatAdapter):
                         _PLACE_DEVICE_RE.match(pin_device):
                     pin_record["device"] = pin_device
                 pins.append(pin_record)
-        self._pins = pins[:_MAX_PINS or 20]
+        self._pins = pins
         saved: list[dict[str, Any]] = []
         raw_saved = parsed.get("saved")
         if isinstance(raw_saved, list):
@@ -27798,7 +27843,7 @@ class WebAdapter(ChatAdapter):
                         _PLACE_DEVICE_RE.match(saved_device):
                     saved_record["device"] = saved_device
                 saved.append(saved_record)
-        self._saved = saved[-(_MAX_SAVED or 200):]
+        self._saved = saved
         favourites: list[dict[str, Any]] = []
         raw_favourites = parsed.get("favourites")
         if isinstance(raw_favourites, list):
@@ -27816,8 +27861,7 @@ class WebAdapter(ChatAdapter):
                     "hash": fav_hash,
                     "pinned_ts": _clean_past_ts(
                         raw_item.get("pinned_ts"))})
-        self._favourites = favourites[
-            :_MAX_FAVOURITES or 12]
+        self._favourites = favourites
         recents: list[dict[str, Any]] = []
         raw_recents = parsed.get("recents")
         if isinstance(raw_recents, list):
@@ -27835,7 +27879,7 @@ class WebAdapter(ChatAdapter):
                     "hash": recent_hash,
                     "visited_ts": _clean_past_ts(
                         raw_item.get("visited_ts"))})
-        self._recents = recents[:_MAX_RECENTS or 8]
+        self._recents = recents
         self._current_place = \
             _clean_current_place(
                 parsed.get("current_place"),
@@ -27912,7 +27956,7 @@ class WebAdapter(ChatAdapter):
                         _PLACE_DEVICE_RE.match(react_device):
                     reaction_record["device"] = react_device
                 reactions.append(reaction_record)
-        self._reactions = reactions[:_MAX_REACTIONS or 500]
+        self._reactions = reactions
         delivered: list[dict[str, Any]] = []
         raw_delivered = parsed.get("delivered")
         if isinstance(raw_delivered, list):
@@ -27945,7 +27989,7 @@ class WebAdapter(ChatAdapter):
                 if quote is not None:
                     rec["quote"] = quote
                 delivered.append(rec)
-        self._delivered = delivered[-(_MAX_DEDUPE_IDS or 500):]
+        self._delivered = delivered
         # Seq identity law: the stored seq (plus retained
         # entries, if it lagged) is the latest real seq.
         # A persisted update past it inflated the
