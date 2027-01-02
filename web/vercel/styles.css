@@ -729,3 +729,35 @@ h6.chat-rich-heading { font-size: 1.02em; }
 .textsize { display: inline-flex; gap: 4px; align-items: center; }
 .textsize .btn { padding: 6px 10px; }
 .textsize .btn:disabled { opacity: 0.4; cursor: default; }
+
+/* Forced colors (Windows High Contrast): author
+ * backgrounds are stripped, so states shown by
+ * background alone would vanish -- search marks,
+ * the active slash item and nav link, reaction-on,
+ * and emoji focus (tint with outline:none).
+ * Restate them in system colors; normal rendering
+ * is untouched. */
+@media (forced-colors: active) {
+  .chat-search-mark {
+    background: Highlight; color: HighlightText; }
+  .chat-slash-item.active, .nav-link.active {
+    background: Highlight; color: HighlightText; }
+  .chat-slash-item.active .chat-slash-name,
+  .chat-slash-item.active .chat-slash-desc {
+    color: HighlightText; }
+  .chat-emoji-item:hover,
+  .chat-emoji-item:focus-visible {
+    outline: 2px solid Highlight; outline-offset: -2px; }
+  .chat-react-btn.chat-react-on {
+    outline: 2px solid Highlight; }
+  .chat-row.chat-search-current .chat-bubble,
+  .chat-row.chat-pin-current .chat-bubble,
+  .chat-row.chat-saved-current .chat-bubble,
+  .chat-row.chat-msg-current .chat-bubble {
+    outline: 2px solid Highlight; }
+  .chat-bubble, .status-card, .chat-quote {
+    border: 1px solid CanvasText; }
+  .btn, input, select, textarea {
+    border: 1px solid ButtonText; }
+  .chat-lightbox { border: 1px solid CanvasText; }
+}

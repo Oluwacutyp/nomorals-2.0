@@ -652,6 +652,17 @@ button.audiospeedbtn{background:none;border:1px solid var(--line);color:var(--mu
 .favourite-toggle:hover,.favourite-toggle:focus-visible,.favourite-drop:hover,.favourite-drop:focus-visible{color:var(--text);text-decoration:underline}
 .favourite-toggle:disabled{cursor:default;opacity:.6;text-decoration:none}
 .favourite-full{color:var(--muted)}
+@media (forced-colors: active){
+mark.searchmark{background:Highlight;color:HighlightText}
+.slashitem.active{background:Highlight;color:HighlightText}
+.slashitem.active .slashname,.slashitem.active .slashdesc{color:HighlightText}
+button.emojiitem:hover,button.emojiitem:focus-visible{outline:2px solid Highlight;outline-offset:-2px}
+button.reactbtn.on{outline:2px solid Highlight}
+.row.searchcurrent,.row.pincurrent,.row.savedcurrent,.row.msgcurrent{outline:2px solid Highlight}
+.row,.quote{border:1px solid CanvasText}
+button,input,select,textarea{border:1px solid ButtonText}
+#lightbox{border:1px solid CanvasText}
+}
 </style></head><body><main>
 <h1>Devon</h1>
 <button id="themebtn" type="button" aria-label="Theme: Auto. Activate to change theme">Theme: Auto</button>
