@@ -19907,6 +19907,137 @@ function richInlineTokens(text, allowLinks) {
 function parseRichInline(text) {
   return richInlineTokens(text, true);
 }
+/* A construct the inline token accepts is one
+ * atomic unit in a table row, like a code span or
+ * a spoiler: a pipe inside "[Title | Site](url)",
+ * "*a | b*", "$|x| + |y|$" or an HTML label is
+ * words, never a cell separator -- splitting on
+ * it truncated the cell, shifted every following
+ * cell and lost the last one, and a header-row
+ * construct killed the whole table. Same shapes
+ * the inline token accepts, so plain pipes, plain
+ * brackets, unsafe destinations, unclosed forms,
+ * multiplication and currency still split. */
+function richTableAtomicAt(s, i) {
+  var rest = s.slice(i), m = null;
+  var prev = i ? s.charAt(i - 1) : "";
+  /* Abbreviation sentinel span: the expansion may
+   * itself hold a pipe. */
+  if ((m = rest.match(
+        /^\uE006[^\uE007]{1,50}\uE007[^\uE008]{0,200}\uE008/))) {
+    return m[0].length;
+  }
+  var escaped = rest.charAt(0) === "\\"
+    ? richEscapedConstructAt(s, i) : null;
+  if (escaped) return escaped.length;
+  /* Maths, absolute-value pipes included; currency
+   * stays currency exactly as inline has it. */
+  if ((m = rest.match(/^\$\$([^$]{1,1000}?)\$\$/)) ||
+      (m = rest.match(/^\\\(([\s\S]{1,1000}?)\\\)/)) ||
+      (m = rest.match(/^\\\[([\s\S]{1,1000}?)\\\]/))) {
+    if (m[1].trim() && m[1].indexOf("\n") === -1) {
+      return m[0].length;
+    }
+  }
+  if (rest.charAt(0) === "$" &&
+      !/[A-Za-z0-9$]/.test(prev) &&
+      (m = rest.match(/^\$([^$]{1,500}?)\$(?![0-9])/)) &&
+      /[A-Za-z\\]/.test(m[1]) &&
+      m[1].indexOf("\n") === -1 &&
+      !/\s/.test(m[1].charAt(0)) &&
+      !/\s/.test(m[1].charAt(m[1].length - 1))) {
+    return m[0].length;
+  }
+  var linked = richLinkedImageAt(s, i);
+  if (linked) return linked.length;
+  var imgLab = rest.slice(0, 2) === "!["
+    ? richBracketLabelAt(s, i + 1) : null;
+  var imgDest = imgLab
+    ? richLinkDestAt(s, i + 1 + imgLab.length) : null;
+  if (imgLab && imgDest) {
+    return 1 + imgLab.length + imgDest.length;
+  }
+  var linkLab = rest.charAt(0) === "["
+    ? richBracketLabelAt(s, i) : null;
+  var linkDest = linkLab
+    ? richLinkDestAt(s, i + linkLab.length) : null;
+  if (linkLab && linkDest) {
+    var href = decodeRichEntities(linkDest.href);
+    if (safeRichHref(href) || richAnchorTarget(href) ||
+        /^mailto:[A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}$/i
+          .test(href.trim())) {
+      return linkLab.length + linkDest.length;
+    }
+    return 0;
+  }
+  if (rest.charAt(0) === "<") {
+    if ((m = rest.match(/^<img\b[^<>]*>/i)) ||
+        (m = rest.match(
+          /^<a\b[^<>]*>[\s\S]{0,1000}?<\/a\s*>/i)) ||
+        (m = rest.match(
+          /^<abbr\b[^<>]*>[\s\S]{0,200}?<\/abbr\s*>/i)) ||
+        (m = rest.match(
+          /^<(strong|b|em|i|s|del|strike|mark|u|sub|sup|kbd|small|span|code)\b[^<>]*>[\s\S]{0,1000}?<\/\1\s*>/i))) {
+      if (m[0].indexOf("\n") === -1) return m[0].length;
+    }
+    if ((m = rest.match(/^<((?:https?:\/\/)[^<>\s]+)>/i)) &&
+        safeRichHref(decodeRichEntities(m[1]))) {
+      return m[0].length;
+    }
+    if ((m = rest.match(
+          /^<[A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}>/))) {
+      return m[0].length;
+    }
+    return 0;
+  }
+  /* Emphasis family: an opener hard against a
+   * letter or digit (2*3, a==b) or a closer hard
+   * against one (4*5) is arithmetic/comparison
+   * words, never a construct swallowing the
+   * separator between two cells. */
+  if ("*_~=^".indexOf(rest.charAt(0)) !== -1 &&
+      !/[A-Za-z0-9]/.test(prev)) {
+    var emph = null;
+    if ((m = rest.match(
+          /^(\*\*\*|___)(?=[^\s*_])([\s\S]*?\S)\1(?![*_])/)) &&
+        (m[1] === "***" || !prev ||
+         /[\s(\u201c]/.test(prev))) {
+      emph = m;
+    } else if ((rest.charAt(0) === "*" &&
+        (rest.charAt(1) !== "*" ||
+         (rest.charAt(2) === "*" &&
+          rest.charAt(3) !== "*")) &&
+        (m = rest.match(
+          /^\*(?=\S)((?:[^*]|\*\*[\s\S]+?\*\*)*?(?:[^\s*]|\*\*[\s\S]+?\*\*))\*(?!\*)/))) ||
+        (rest.charAt(0) === "_" &&
+         (rest.charAt(1) !== "_" ||
+          (rest.charAt(2) === "_" &&
+           rest.charAt(3) !== "_")) &&
+         (!prev || /[\s(\u201c]/.test(prev)) &&
+         (m = rest.match(
+           /^_(?=\S)((?:[^_]|__[\s\S]+?__)*?(?:[^\s_]|__[\s\S]+?__))_(?=$|[\s).,;:!?|])/)))) {
+      emph = m;
+    } else if ((m = rest.match(
+          /^\*\*(?=\S)([\s\S]*?\S)\*\*(?!\*)/)) ||
+        (m = rest.match(
+          /^__(?=\S)([\s\S]*?\S)__(?!_)/)) ||
+        (m = rest.match(/^\*(?=\S)([^*]*?\S)\*/)) ||
+        (m = rest.match(
+          /^~~(?![~\s])([\s\S]*?[^~\s])~~(?!~)/)) ||
+        (m = rest.match(
+          /^==(?![=\s])([\s\S]*?[^\s=])==(?!=)/)) ||
+        (m = rest.match(/^\^(?![\s^])([^\s^]{1,50}?)\^(?!\^)/)) ||
+        (m = rest.match(/^~(?![~\s])([^\s~]{1,50}?)~(?![~])/))) {
+      emph = m;
+    }
+    if (emph && emph[0].indexOf("\n") === -1 &&
+        !/[A-Za-z0-9]/.test(
+          s.charAt(i + emph[0].length))) {
+      return emph[0].length;
+    }
+  }
+  return 0;
+}
 function splitTableRow(line) {
   var s = String(line === undefined || line === null ? "" : line).trim();
   if (s.charAt(0) === "|") s = s.slice(1);
@@ -19925,6 +20056,13 @@ function splitTableRow(line) {
       if (!codeRun) codeRun = tickRun;
       else if (tickRun === codeRun) codeRun = 0;
       i += tickRun - 1; continue;
+    }
+    if (!codeRun) {
+      var atomic = richTableAtomicAt(s, i);
+      if (atomic) {
+        cur += s.slice(i, i + atomic);
+        i += atomic - 1; continue;
+      }
     }
     if (ch === "|" && !codeRun &&
         s.charAt(i + 1) === "|") {
